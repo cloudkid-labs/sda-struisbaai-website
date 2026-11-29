@@ -13,6 +13,7 @@ import { CmsPages } from './cms/CmsPages';
 import { CmsGalleries } from './cms/CmsGalleries';
 import { RecentChanges } from './cms/RecentChanges';
 import { isUnread, type ThreadLike } from '../../lib/mailUnread';
+import type { MemberProfile } from '../../lib/mailSettings';
 import { SettingsPanel } from './cms/SettingsPanel';
 import { Avatar } from './Avatar';
 
@@ -92,8 +93,13 @@ function MembersContent() {
   const [mailOn, setMailOn] = useState(true);
   /** Admins (SuperAdmins and those Settings names) see the Settings tab. */
   const [admin, setAdmin] = useState(false);
-  /** Name and picture from Settings: an HOD's headshot, an upload, or none. */
-  const [profile, setProfile] = useState<{ name: string | null; photo: string | null }>({ name: null, photo: null });
+  /** Name and picture from Settings (an HOD's headshot, an upload), else the Google profile from sign-in. */
+  const [profile, setProfile] = useState<{ name: string | null; photo: string | null; picture: string | null }>({
+    name: null,
+    photo: null,
+    picture: null,
+  });
+
   /** A page the events editor asked to open (New page from template). */
   const [openPage, setOpenPage] = useState<string | null>(null);
 
@@ -115,13 +121,21 @@ function MembersContent() {
           return;
         }
         if (!res.ok) throw new Error(String(res.status));
-        const data = (await res.json()) as { email?: string; mail?: boolean; admin?: boolean };
+        const data = (await res.json()) as {
+          email?: string;
+          mail?: boolean;
+          admin?: boolean;
+          name?: string | null;
+          picture?: string | null;
+        };
         setEmail(data.email ?? '');
         setAdmin(data.admin === true);
+        // The Google identity first, so a slow or failed profile call still shows a face.
+        setProfile({ name: data.name ?? null, photo: null, picture: data.picture ?? null });
         void fetch('/api/cms/profile', { cache: 'no-store', headers: { Accept: 'application/json' } })
-          .then((r) => (r.ok ? (r.json() as Promise<{ name?: string | null; photo?: string | null }>) : null))
+          .then((r) => (r.ok ? (r.json() as Promise<MemberProfile>) : null))
           .then((p) => {
-            if (p) setProfile({ name: p.name ?? null, photo: p.photo ?? null });
+            if (p) setProfile({ name: p.name ?? null, photo: p.photo ?? null, picture: p.picture ?? null });
           })
           .catch(() => {});
         if (data.mail === false) {
@@ -201,7 +215,7 @@ function MembersContent() {
         account={
           phase === 'ready' && email ? (
             <span className="flex min-w-0 items-center gap-2" title={`${b.signedInAs}: ${email}`}>
-              <Avatar src={profile.photo} size={32} alt={profile.name ?? email} />
+              <Avatar photo={profile.photo} picture={profile.picture} name={profile.name ?? email} email={email} size={32} />
               <span className="hidden min-w-0 flex-col leading-tight md:flex">
                 <span className="text-[11px] text-slate-muted">{b.signedInAs}:</span>
                 <span className="max-w-[200px] truncate text-[13px] font-bold text-ink">{profile.name ?? email}</span>

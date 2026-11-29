@@ -58,7 +58,7 @@ export function PersonIdentity({
   return (
     <div className="grid min-w-0 gap-2.5 rounded-[10px] bg-cream-card/60 p-3">
       <div className="flex min-w-0 items-start gap-3">
-        <Avatar src={picture} size={44} />
+        <Avatar photo={picture} name={profile?.name} size={44} />
         <div className="grid min-w-0 flex-1 gap-2.5">
           <label className="inline-flex min-h-11 items-center gap-2.5 text-[14px] text-ink">
             <input

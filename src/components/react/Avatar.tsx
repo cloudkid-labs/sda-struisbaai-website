@@ -1,38 +1,27 @@
-import { useState } from 'react';
-import { cdnImageUrl, headshotFallbackFor } from '../../lib/cdnImage';
+import { MemberAvatar } from '@cloudkid-labs/sda-church-site-core/react';
+import { IMAGE_CDN_ENABLED, cdnImageUrl, headshotFallbackFor } from '../../lib/cdnImage';
 
 /**
- * A round profile picture: a department head's headshot or an uploaded
- * profile photo, cropped to the face (top-weighted, like the HOD cards). No
- * photo shows the same tan stripes a department head without a photo shows in
- * the editor — the site's "blank headshot".
+ * A round profile picture: the photo Settings gives a member (a department
+ * head's headshot or an uploaded picture), else the Google profile picture
+ * they signed in with, else their initials. Headshots go through the image
+ * CDN, or its pre-resized copy where the zone has no transformer (C-02,
+ * C-22); a profile upload is already small and served as is.
  */
-export function Avatar({ src, size = 32, alt = '' }: { src: string | null | undefined; size?: number; alt?: string }) {
-  const [failed, setFailed] = useState(false);
-  const box = { width: size, height: size };
-  if (!src) {
-    return (
-      <span
-        role={alt ? 'img' : undefined}
-        aria-label={alt || undefined}
-        aria-hidden={alt ? undefined : true}
-        className="inline-block shrink-0 rounded-full border border-tan-border"
-        style={{ ...box, backgroundImage: 'repeating-linear-gradient(45deg, var(--color-tan) 0 6px, var(--color-tan-border) 6px 12px)' }}
-      />
-    );
-  }
-  // Headshots go through the image CDN like everywhere else; a profile upload
-  // is already small and served as is.
-  const isHead = src.startsWith('/media/heads/') || src.startsWith('/images/');
-  return (
-    <img
-      src={isHead ? (failed ? headshotFallbackFor(src) : cdnImageUrl(src, 160)) : src}
-      alt={alt}
-      width={size}
-      height={size}
-      onError={() => setFailed(true)}
-      className="inline-block shrink-0 rounded-full border border-tan-border bg-tan object-cover object-top"
-      style={box}
-    />
-  );
+export function Avatar({
+  photo,
+  picture,
+  name,
+  email,
+  size = 32,
+}: {
+  photo?: string | null;
+  picture?: string | null;
+  name?: string | null;
+  email?: string | null;
+  size?: number;
+}) {
+  const isHead = Boolean(photo && (photo.startsWith('/media/heads/') || photo.startsWith('/images/')));
+  const src = !photo ? null : isHead && IMAGE_CDN_ENABLED ? cdnImageUrl(photo, 160) : isHead ? headshotFallbackFor(photo) : photo;
+  return <MemberAvatar photo={src} picture={picture} name={name} email={email} size={size} />;
 }

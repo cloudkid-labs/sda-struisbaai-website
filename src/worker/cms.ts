@@ -46,7 +46,7 @@ function json(body: unknown, status: number): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
-type Gate = { ok: true; email: string; bucket: R2Bucket } | { ok: false; response: Response };
+type Gate = { ok: true; email: string; name: string; picture: string; bucket: R2Bucket } | { ok: false; response: Response };
 
 async function gate(request: Request, env: CmsEnv): Promise<Gate> {
   const session = await verifySession(request, env);
@@ -57,7 +57,7 @@ async function gate(request: Request, env: CmsEnv): Promise<Gate> {
     };
   }
   if (!env.CMS) return { ok: false, response: json({ ok: false, outcome: 'not-configured' }, 503) };
-  return { ok: true, email: session.email, bucket: env.CMS };
+  return { ok: true, email: session.email, name: session.name, picture: session.picture, bucket: env.CMS };
 }
 
 /** Same-origin JSON only — a cross-site form cannot reach a write. */

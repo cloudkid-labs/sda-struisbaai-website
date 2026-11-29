@@ -4,7 +4,7 @@ import { allowedFrom, isAdmin, isAdminOnlyEmail, isSuperAdmin, senders } from '.
 import { audit, keepHistory, readHeads, readJson, writeJson } from './cmsStore';
 import { currentVerified, destinationsConfigured, readVerified, type DestinationsEnv } from './destinations';
 import type { AuditChange } from '../lib/cms/auditDiff';
-import { normEmail, validateSettings, type MailSettings, type SettingsOptions } from '../lib/mailSettings';
+import { normEmail, validateSettings, type MailSettings, type MemberProfile, type SettingsOptions } from '../lib/mailSettings';
 
 /**
  * The Settings tab's storage and its one seam into the rest of the Worker
@@ -236,15 +236,23 @@ export async function destinationsInUse(env: SettingsEnv, bucket: R2Bucket): Pro
 /**
  * GET /api/cms/profile — who the signed-in member is: the name and headshot
  * of the department head Settings links them to, or the name typed in for a
- * board member with no HOD position (no photo: the page then shows the
- * default avatar, as a head without a photo does).
+ * board member with no HOD position. Where Settings names neither, the Google
+ * profile from the session stands in; with no picture at all the page shows
+ * the default avatar, as a head without a photo does.
  */
-export async function profileRoute(request: Request, g: { email: string; bucket: R2Bucket }): Promise<Response> {
+export async function profileRoute(
+  request: Request,
+  g: { email: string; name?: string; picture?: string; bucket: R2Bucket },
+): Promise<Response> {
   if (request.method !== 'GET') return json({ ok: false, outcome: 'invalid', errors: ['method'] }, 405);
   const saved = await readSettings(g.bucket);
   const profile = saved?.doc.settings.profiles?.find((p) => p.email === g.email);
-  if (!profile?.head) return json({ ok: true, email: g.email, name: profile?.name ?? null, photo: profile?.photo ?? null }, 200);
+  // Settings first, then the Google identity the session signed in with.
+  const session: Pick<MemberProfile, 'name' | 'picture'> = { name: g.name || null, picture: g.picture || null };
+  if (!profile?.head) {
+    return json({ ok: true, email: g.email, ...session, name: profile?.name ?? session.name, photo: profile?.photo ?? session.picture }, 200);
+  }
   const { doc } = await readHeads(g.bucket);
   const hit = doc.items.find((h) => h.id === profile.head);
-  return json({ ok: true, email: g.email, name: hit?.name ?? null, photo: hit?.photo?.src ?? null }, 200);
+  return json({ ok: true, email: g.email, ...session, name: hit?.name ?? session.name, photo: hit?.photo?.src ?? session.picture }, 200);
 }

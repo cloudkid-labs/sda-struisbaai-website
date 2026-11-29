@@ -84,7 +84,7 @@ describe('handleAuthLogin', () => {
     const loc = new URL(res.headers.get('location'));
     assert.equal(loc.hostname, 'accounts.google.com');
     assert.equal(loc.searchParams.get('code_challenge_method'), 'S256');
-    assert.equal(loc.searchParams.get('scope'), 'openid email');
+    assert.equal(loc.searchParams.get('scope'), 'openid email profile');
     assert.match(res.headers.get('set-cookie') ?? '', /__Host-kerkraad_flow=/);
   });
 });
@@ -146,6 +146,29 @@ describe('handleAuthCallback', () => {
     const cookies = res.headers.getSetCookie();
     assert.equal(cookies.length, 2);
     assert.match(cookies.find((c) => c.startsWith('__Host-kerkraad=')) ?? '', /Max-Age=28800/);
+  });
+
+  test('the session keeps the Google name and picture, and only Google picture URLs', async () => {
+    const picture = 'https://lh3.googleusercontent.com/a/abc123=s96-c';
+    const res = await callbackWith(goodClaims({ name: '  Elsabe   van Wyk ', picture }));
+    const cookie = (res.headers.getSetCookie().find((c) => c.startsWith('__Host-kerkraad=')) ?? '').split(';')[0];
+    const session = cookie.slice('__Host-kerkraad='.length);
+    const me = await handleMailSession(
+      new Request('https://x/api/mail/session', { headers: { cookie: `__Host-kerkraad=${session}` } }),
+      env(),
+    );
+    const body = await me.json();
+    assert.equal(body.name, 'Elsabe van Wyk', 'whitespace is squeezed, as a typed name is');
+    assert.equal(body.picture, picture);
+
+    // Anything but Google's own profile host is dropped, not stored.
+    const bad = await callbackWith(goodClaims({ name: 'Boss', picture: 'https://evil.example/me.jpg' }));
+    const badCookie = (bad.headers.getSetCookie().find((c) => c.startsWith('__Host-kerkraad=')) ?? '').split(';')[0];
+    const badMe = await handleMailSession(
+      new Request('https://x/api/mail/session', { headers: { cookie: badCookie } }),
+      env(),
+    );
+    assert.equal((await badMe.json()).picture, null);
   });
 
   for (const [name, claims] of [

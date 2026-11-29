@@ -228,6 +228,15 @@ describe('profile pictures', () => {
     assert.equal(none.data.name, null);
     assert.equal((await call(e, 'GET', '/api/cms/profile')).status, 401);
   });
+
+  test('the Google identity stands in where Settings names no picture', async () => {
+    const google = 'https://lh3.googleusercontent.com/a/abc=s96-c';
+    const cookie = `__Host-kerkraad=${await signSession(CLERK, SECRET, Date.now(), { name: 'Klerk Smit', picture: google })}`;
+    const res = await call(env(), 'GET', '/api/cms/profile', { cookie });
+    assert.equal(res.data.name, 'Klerk Smit');
+    assert.equal(res.data.photo, google, 'Settings names none, so the picture is the photo shown');
+    assert.equal(res.data.picture, google);
+  });
 });
 
 describe('admins made in Settings; the SuperAdmin stays', () => {
