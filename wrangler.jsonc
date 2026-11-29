@@ -30,11 +30,13 @@
   "vars": {
     "LIVE_CHECK_CRON": "* 9-12 * * 6",
     "LIVE_CHECK_TZ": "Africa/Johannesburg",
-    "TURNSTILE_HOSTNAMES": "",
+    // Bare hostname: the siteverify response carries no scheme or trailing slash.
+    "TURNSTILE_HOSTNAMES": "sdastruisbaai.co.za",
     "BOARD_SEND_AS": "",
-    "BOARD_ADMIN_EMAILS": "",
-    "BOARD_ADMIN_ONLY_EMAILS": "",
-    "BOARD_MAIL": "off"
+    "BOARD_ADMIN_EMAILS": "rainiersvn1@gmail.com",
+    "BOARD_ADMIN_ONLY_EMAILS": "rainiersvn1@gmail.com",
+    "BOARD_ALLOWED_EMAILS": "rainiersvn1@gmail.com",
+    "BOARD_MAIL": "on"
   },
   "secrets": {
     "required": ["BREVO_API_KEY", "CONTACT_EMAIL_TO", "CONTACT_EMAIL_FROM"]

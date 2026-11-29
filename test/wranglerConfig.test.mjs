@@ -18,7 +18,11 @@ describe('Struisbaai deployment isolation', () => {
     assert.deepEqual(config.r2_buckets, [{ binding: 'CMS', bucket_name: 'struisbaai-cms' }]);
     assert.deepEqual(config.images, { binding: 'IMAGES' });
     assert.deepEqual(config.secrets.required, ['BREVO_API_KEY', 'CONTACT_EMAIL_TO', 'CONTACT_EMAIL_FROM']);
-    assert.equal(config.vars.BOARD_MAIL, 'off');
+    assert.equal(config.vars.BOARD_MAIL, 'on');
+    // Board identities live in deploy config: a deploy from config replaces
+    // every binding, so leaving them empty wipes the dashboard's addresses.
+    assert.equal(config.vars.BOARD_ALLOWED_EMAILS, 'rainiersvn1@gmail.com');
+    assert.equal(config.vars.BOARD_ADMIN_EMAILS, 'rainiersvn1@gmail.com');
   });
 
   test('devtest uses a dedicated Struisbaai CMS bucket and no mail binding', () => {
