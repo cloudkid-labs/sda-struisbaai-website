@@ -3,12 +3,14 @@ import { useLanguage } from '../../../context/LanguageContext';
 import { withBase } from '../../../lib/base';
 import { johannesburgDate } from '../../../lib/cms/time';
 import { emptyGalleryText, type GalleryDraft, type GalleryRecord, type GalleryText } from '../../../lib/gallery';
+import { isValidSlug } from '../../../lib/cms/validate';
 import { buttonPrimary, buttonSecondary, cardClass } from './ui';
 
 const labels = {
   af: {
     heading: 'Fotogalerye', create: 'Nuwe galery', open: 'Maak galery oop', choose: 'Kies ’n galery',
-    loading: 'Laai tans…', slug: 'Kort URL-naam', slugHelp: 'Gebruik kleinletters, syfers en koppeltekens.',
+    loading: 'Laai tans…', slugLabel: 'Kort URL-naam', slugHelp: 'Gebruik kleinletters, syfers en koppeltekens.',
+    slug: 'Kies ’n kort URL-naam met kleinletters, syfers en koppeltekens, byvoorbeeld paasfees-2026.',
     title: 'Titel', date: 'Datum', add: 'Voeg JPEG- of PNG-foto’s by (tot 5 MB elk)',
     alt: 'Alternatiewe teks', caption: 'Onderskrif', cover: 'Voorbladfoto', photo: 'Foto',
     up: 'Skuif op', down: 'Skuif af', remove: 'Verwyder uit galery', retry: 'Probeer weer',
@@ -26,7 +28,8 @@ const labels = {
   },
   en: {
     heading: 'Photo galleries', create: 'New gallery', open: 'Open gallery', choose: 'Choose a gallery',
-    loading: 'Loading…', slug: 'URL slug', slugHelp: 'Use lowercase letters, numbers and hyphens.',
+    loading: 'Loading…', slugLabel: 'URL slug', slugHelp: 'Use lowercase letters, numbers and hyphens.',
+    slug: 'Choose a short URL slug with lowercase letters, numbers and hyphens, for example easter-2026.',
     title: 'Title', date: 'Date', add: 'Add JPEG or PNG photos (up to 5 MB each)',
     alt: 'Alt text', caption: 'Caption', cover: 'Cover photo', photo: 'Photo',
     up: 'Move up', down: 'Move down', remove: 'Remove from gallery', retry: 'Retry',
@@ -210,9 +213,10 @@ export function CmsGalleries() {
           <div className="space-y-4">
             <p>{record?.published ? copy.live : copy.draft}</p>
             <label className="grid gap-1">
-              {copy.slug}
+              {copy.slugLabel}
               <input className={inputClass} value={slug} maxLength={60} readOnly={!!record}
-                onChange={event => setSlug(event.target.value)} />
+                aria-invalid={(slug !== '' && !isValidSlug(slug)) || undefined}
+                onChange={event => setSlug(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))} />
               {!record && <small>{copy.slugHelp}</small>}
             </label>
             <BilingualInputs label={copy.title} value={draft.title} max={120} onChange={title => setDraft({ ...draft, title })} />
