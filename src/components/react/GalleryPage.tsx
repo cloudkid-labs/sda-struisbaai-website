@@ -18,9 +18,9 @@ function GalleryContent({ payload }: { payload: GalleryPayload }) {
   const image = (slug: string, id: string, size: 'thumb' | 'full') => withBase(galleryPhotoUrl(slug, id, size));
 
   return (
-    <div id="gallery-root" className="min-h-screen bg-cream text-ink">
+    <div id="gallery-root" className="flex min-h-screen flex-col bg-cream text-ink">
       <SubPageHeader backHome={copy.home} />
-      <main id="main" className="mx-auto max-w-content px-4 py-10 sm:px-7 sm:py-16">
+      <main id="main" className="mx-auto flex w-full max-w-content flex-1 flex-col px-4 py-10 sm:px-7 sm:py-16">
         {gallery && (
           <a className="font-bold text-navy underline underline-offset-4" href={withBase('/gallery/')}>{copy.back}</a>
         )}
