@@ -39,22 +39,42 @@ export async function serveGalleryPage(request: Request, env: GalleryEnv & { ASS
   const route = /^\/gallery(?:\/([a-z0-9-]+))?\/?$/.exec(url.pathname);
   if (!route) return missing();
   const slug = route[1];
-  const gallery = slug ? await publishedGallery(env.CMS, slug) : null;
-  if (slug && !gallery) return missing();
-  if (!url.pathname.endsWith('/')) {
-    url.pathname += '/';
-    return Response.redirect(url, 308);
-  }
-  const payload: GalleryPayload = slug && gallery ? { slug, gallery } : { galleries: await publicGalleryList(env.CMS) };
-  const shell = await env.ASSETS.fetch(new Request(new URL('/gallery/', url)));
-  if (!shell.ok) return new Response(null, { status: 503, headers: NO_STORE });
-  const html = rewriteGallery(await shell.text(), payload);
-  if (html === null) {
-    console.error('gallery: missing render shell');
+  // A bucket or asset failure degrades to what the build shipped, never a 500.
+  // A detail page whose R2 read failed is 503 (nothing cached it), and the list
+  // page falls back to the built shell — same rule as serveHome (C-70).
+  const unavailable = async (why: string) => {
+    console.error(`gallery: ${why}`);
+    if (slug) return new Response(null, { status: 503, headers: NO_STORE });
+    try {
+      const shell = await env.ASSETS.fetch(new Request(new URL('/gallery/', url), { method: 'GET' }));
+      if (shell.ok) {
+        const headers = new Headers(shell.headers);
+        headers.set('Cache-Control', 'no-store');
+        return new Response(method === 'HEAD' ? null : await shell.text(), { status: 200, headers });
+      }
+    } catch { /* fall through to 503 */ }
     return new Response(null, { status: 503, headers: NO_STORE });
+  };
+  try {
+    const gallery = slug ? await publishedGallery(env.CMS, slug) : null;
+    if (slug && !gallery) return missing();
+    if (!url.pathname.endsWith('/')) {
+      url.pathname += '/';
+      return Response.redirect(url, 308);
+    }
+    const payload: GalleryPayload = slug && gallery ? { slug, gallery } : { galleries: await publicGalleryList(env.CMS) };
+    const shell = await env.ASSETS.fetch(new Request(new URL('/gallery/', url)));
+    if (!shell.ok) return new Response(null, { status: 503, headers: NO_STORE });
+    const html = rewriteGallery(await shell.text(), payload);
+    if (html === null) {
+      console.error('gallery: missing render shell');
+      return new Response(null, { status: 503, headers: NO_STORE });
+    }
+    const headers = new Headers(shell.headers);
+    for (const field of ['etag', 'last-modified', 'content-length', 'content-encoding']) headers.delete(field);
+    headers.set('Cache-Control', 'no-store');
+    return new Response(method === 'HEAD' ? null : html, { headers });
+  } catch (err) {
+    return unavailable(`render FAILED — ${(err as Error).message}`);
   }
-  const headers = new Headers(shell.headers);
-  for (const field of ['etag', 'last-modified', 'content-length', 'content-encoding']) headers.delete(field);
-  headers.set('Cache-Control', 'no-store');
-  return new Response(method === 'HEAD' ? null : html, { headers });
 }

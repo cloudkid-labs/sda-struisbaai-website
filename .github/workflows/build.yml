@@ -26,6 +26,8 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: Check CMS render parity
+        run: node --import ./test/register.mjs scripts/check-cms-render.mjs
       - name: Validate hosted architecture map Worker
         run: npx wrangler deploy --dry-run --config wrangler.infra.jsonc --env devtest
         env:

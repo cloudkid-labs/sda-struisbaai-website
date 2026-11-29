@@ -66,3 +66,13 @@ jobs:
         env:
           CONTACT_EMAIL_TO: ${{ secrets.CONTACT_EMAIL_TO }}
           CONTACT_EMAIL_FROM: ${{ secrets.CONTACT_EMAIL_FROM }}
+
+      - name: Smoke-test production
+        timeout-minutes: 8
+        env:
+          SMOKE_TOKEN: ${{ secrets.SMOKE_TOKEN }}
+        run: >-
+          npm run smoke -- https://sdastruisbaai.co.za
+          --expect-canonical-host sdastruisbaai.co.za
+          --expect-version "$(node -p 'require("./package.json").version')"
+          --wait-version 180

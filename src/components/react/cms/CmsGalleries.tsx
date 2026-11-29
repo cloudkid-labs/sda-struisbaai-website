@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLanguage } from '../../../context/LanguageContext';
 import { withBase } from '../../../lib/base';
 import { johannesburgDate } from '../../../lib/cms/time';
-import { emptyGalleryText, type GalleryDraft, type GalleryRecord, type GalleryText } from '../../../lib/gallery';
+import { emptyGalleryText, galleryPublishable, type GalleryDraft, type GalleryRecord, type GalleryText } from '../../../lib/gallery';
 import { isValidSlug } from '../../../lib/cms/validate';
-import { buttonPrimary, buttonSecondary, cardClass } from './ui';
+import { buttonAdd, buttonPrimary, buttonSecondary, cardClass } from './ui';
 
 const labels = {
   af: {
@@ -12,6 +12,7 @@ const labels = {
     loading: 'Laai tans…', slugLabel: 'Kort URL-naam', slugHelp: 'Gebruik kleinletters, syfers en koppeltekens.',
     slug: 'Kies ’n kort URL-naam met kleinletters, syfers en koppeltekens, byvoorbeeld paasfees-2026.',
     title: 'Titel', date: 'Datum', add: 'Voeg JPEG- of PNG-foto’s by (tot 5 MB elk)',
+    upload: 'Laai foto’s op', drop: 'Sleep foto’s hierheen of klik om te kies',
     alt: 'Alternatiewe teks', caption: 'Onderskrif', cover: 'Voorbladfoto', photo: 'Foto',
     up: 'Skuif op', down: 'Skuif af', remove: 'Verwyder uit galery', retry: 'Probeer weer',
     save: 'Stoor konsep', publish: 'Publiseer', unpublish: 'Ontpubliseer', view: 'Besoek openbare galery',
@@ -31,6 +32,7 @@ const labels = {
     loading: 'Loading…', slugLabel: 'URL slug', slugHelp: 'Use lowercase letters, numbers and hyphens.',
     slug: 'Choose a short URL slug with lowercase letters, numbers and hyphens, for example easter-2026.',
     title: 'Title', date: 'Date', add: 'Add JPEG or PNG photos (up to 5 MB each)',
+    upload: 'Upload images', drop: 'Drag photos here or click to choose',
     alt: 'Alt text', caption: 'Caption', cover: 'Cover photo', photo: 'Photo',
     up: 'Move up', down: 'Move down', remove: 'Remove from gallery', retry: 'Retry',
     save: 'Save draft', publish: 'Publish', unpublish: 'Unpublish', view: 'Visit public gallery',
@@ -90,6 +92,8 @@ export function CmsGalleries() {
   const [slug, setSlug] = useState('');
   const [draft, setDraft] = useState(newDraft);
   const [uploads, setUploads] = useState<Upload[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -170,6 +174,11 @@ export function CmsGalleries() {
     }).catch(() => {});
   }
 
+  function addFiles(files: FileList | File[]) {
+    const batch: Upload[] = Array.from(files, file => ({ file, status: 'pending' }));
+    if (batch.length) void uploadFiles(batch, 0);
+  }
+
   function move(index: number, direction: number) {
     const photos = [...draft.photos];
     const other = index + direction;
@@ -181,6 +190,9 @@ export function CmsGalleries() {
     const photos = draft.photos.filter(photo => photo.id !== id);
     setDraft({ ...draft, photos, cover: draft.cover === id ? photos[0]?.id ?? '' : draft.cover });
   }
+
+  // The Worker's canPublish, mirrored so the button says what the request would.
+  const publishable = galleryPublishable(draft);
 
   return (
     <section className={cardClass} aria-label={copy.heading}>
@@ -225,13 +237,33 @@ export function CmsGalleries() {
                 onChange={event => setDraft({ ...draft, date: event.target.value })} />
             </label>
             {record && (
-              <label className="grid gap-1">{copy.add}
-                <input type="file" multiple accept="image/jpeg,image/png" onChange={event => {
-                  const batch: Upload[] = Array.from(event.target.files ?? [], file => ({ file, status: 'pending' }));
-                  event.target.value = '';
-                  if (batch.length) void uploadFiles(batch, 0);
-                }} />
-              </label>
+              <div className="space-y-2">
+                <p>{copy.add}</p>
+                <div
+                  onClick={() => fileInput.current?.click()}
+                  onDragOver={event => { event.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={event => {
+                    event.preventDefault();
+                    setDragging(false);
+                    addFiles(event.dataTransfer.files);
+                  }}
+                  className={`grid cursor-pointer justify-items-center gap-2 rounded-xl border-2 border-dashed p-6 text-center text-[13.5px] transition-colors ${dragging ? 'border-orange bg-orange/10' : 'border-strong'}`}
+                >
+                  {/* One click handler on the zone; the button's click bubbles to it, so Tab + Enter also opens the picker.
+                      The input stops its own click so the picker does not re-trigger the zone handler. */}
+                  <button type="button" className={buttonAdd}>{copy.upload}</button>
+                  <span>{copy.drop}</span>
+                  <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png" className="sr-only"
+                    onClick={event => event.stopPropagation()}
+                    onChange={event => {
+                      // Snapshot before clearing: input.value = '' empties the live FileList.
+                      const files = Array.from(event.target.files ?? []);
+                      event.target.value = '';
+                      addFiles(files);
+                    }} />
+                </div>
+              </div>
             )}
             {!!uploads.length && (
               <ul className="space-y-1" aria-live="polite">
@@ -271,7 +303,7 @@ export function CmsGalleries() {
             ))}
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); })}>{copy.save}</button>
-              {record && <button type="button" className={buttonSecondary} onClick={() => publication('publish')}>{copy.publish}</button>}
+              {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{copy.publish}</button>}
               {record?.published && (
                 <>
                   <button type="button" className={buttonSecondary} onClick={() => publication('unpublish')}>{copy.unpublish}</button>

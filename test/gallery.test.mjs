@@ -3,6 +3,7 @@ import test from 'node:test';
 import { r2Mock } from './r2Mock.mjs';
 import { signSession } from '../src/worker/auth.ts';
 import { hasIdentifyingMetadata, imageSize } from '../src/lib/cms/imageMeta.ts';
+import { galleryPublishable } from '../src/lib/gallery.ts';
 globalThis.caches ??= { default: {} };
 const { default: worker } = await import('../src/worker/index.ts');
 
@@ -14,6 +15,7 @@ const editor = 'editor@example.org';
 const shell = '<title>Fotogalery</title><link rel="canonical" href="https://church.test/gallery/">' +
   '<script id="gallery-payload" type="application/json">{"galleries":[]}</script>' +
   '<div id="gallery-root"><div>Shell</div></div>';
+const sitemap = '<?xml version="1.0"?><urlset><url><loc>https://church.test/</loc></url></urlset>';
 
 function jpeg(tag) {
   return Uint8Array.from([255, 216, 255, 225, 0, 8, 69, 120, 105, 102, 0, tag,
@@ -47,7 +49,10 @@ async function fixture() {
   const env = {
     CMS: bucket, SESSION_SECRET: secret, BOARD_ALLOWED_EMAILS: editor,
     ASSETS: { async fetch(request) {
-      return new URL(request.url).pathname === '/gallery/' ? new Response(shell) : new Response(null, { status: 404 });
+      const { pathname } = new URL(request.url);
+      if (pathname === '/gallery/') return new Response(shell);
+      if (pathname === '/sitemap.xml') return new Response(sitemap, { headers: { 'Content-Type': 'application/xml' } });
+      return new Response(null, { status: 404 });
     } },
     IMAGES: { input(stream) {
       return {
@@ -78,7 +83,7 @@ async function fixture() {
   const draft = {
     title: { af: 'Jeugsabbat', en: 'Youth Sabbath' }, date: '2026-11-28', cover: '', photos: [],
   };
-  return { bucket, transforms, call, admin, draft, pending, cacheHits: () => cacheHits,
+  return { bucket, transforms, env, call, admin, draft, pending, cacheHits: () => cacheHits,
     fail: value => { failTransform = value; } };
 }
 
@@ -134,6 +139,8 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   assert.doesNotMatch(detail, /<div>Shell/);
   assert.match(detail, /\\u003c\/script>/);
   assert.match(await (await f.call('GET', '/gallery/')).text(), /href="\/gallery\/youth-sabbath\/"/);
+  const map = await (await f.call('GET', '/sitemap.xml')).text();
+  assert.match(map, /<loc>https:\/\/church\.test\/gallery\/youth-sabbath\/<\/loc>/);
 
   const thumb = await f.call('GET', first + 'thumb.webp');
   assert.equal(thumb.headers.get('cache-control'), 'no-store');
@@ -164,6 +171,33 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   assert.equal((await f.call('GET', second)).status, 404, 'unpublish revokes cached photo');
   assert.equal((await f.call('GET', '/gallery/' + slug + '/')).status, 404);
   assert.doesNotMatch(await (await f.call('GET', '/gallery/')).text(), /Jeugsabbat/);
+  assert.doesNotMatch(await (await f.call('GET', '/sitemap.xml')).text(), /gallery\/youth-sabbath/);
+});
+
+test('an R2 failure serves the built page or 503, never a 500', async () => {
+  const f = await fixture();
+  f.env.CMS = {
+    async get() { throw new Error('r2 down'); },
+    async list() { throw new Error('r2 down'); },
+  };
+  const list = await f.call('GET', '/gallery/');
+  assert.equal(list.status, 200);
+  assert.match(await list.text(), /<div>Shell/);
+  assert.equal(list.headers.get('cache-control'), 'no-store');
+  const detail = await f.call('GET', '/gallery/' + slug + '/');
+  assert.equal(detail.status, 503);
+  assert.equal(detail.headers.get('cache-control'), 'no-store');
+});
+
+test('Publish stays disabled until titles, date, cover and both alt texts are complete', () => {
+  const photo = { id: 'a', width: 320, height: 640, alt: { af: 'Al', en: 'Alt' }, caption: { af: '', en: '' } };
+  const draft = { title: { af: 'Titel', en: 'Title' }, date: '2026-11-29', cover: 'a', photos: [photo] };
+  assert.equal(galleryPublishable(draft), true);
+  assert.equal(galleryPublishable({ ...draft, photos: [{ ...photo, alt: { af: '', en: 'Alt' } }] }), false, 'empty af alt');
+  assert.equal(galleryPublishable({ ...draft, photos: [{ ...photo, alt: { af: 'Al', en: ' ' } }] }), false, 'blank en alt');
+  assert.equal(galleryPublishable({ ...draft, cover: 'b' }), false, 'cover not in photos');
+  assert.equal(galleryPublishable({ ...draft, title: { af: ' ', en: 'Title' } }), false, 'empty title');
+  assert.equal(galleryPublishable({ ...draft, date: '2026-02-31' }), false, 'impossible date');
 });
 
 test('invalid uploads, failed transforms, retries and conditional writes leave a consistent draft', async () => {

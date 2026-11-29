@@ -205,6 +205,21 @@ describe('the homepage', () => {
     assert.match(empty, /<section id="galery" hidden=""/, 'no heading or link for an empty list');
   });
 
+  test('the homepage carousel carries the newest 8 published galleries', async () => {
+    const CMS = r2Mock();
+    for (let day = 1; day <= 10; day++) {
+      const slug = `galery-${day}`;
+      const live = { title: { af: slug, en: slug }, date: `2026-11-${String(day).padStart(2, '0')}`, cover: 'a'.repeat(64) };
+      await CMS.put(`galleries/records/${slug}.json`, JSON.stringify({ slug, rev: 1, draft: live, published: live }), {
+        customMetadata: { live: JSON.stringify(live) },
+      });
+    }
+    const res = await serveHome(new Request('https://x/'), { ASSETS: assets, CMS }, RENDER, new Date('2026-11-29T08:00:00Z'));
+    const payload = payloadIn(await res.text());
+    assert.deepEqual(payload.galleries.map((g) => g.slug),
+      Array.from({ length: 8 }, (_, i) => `galery-${10 - i}`), 'newest 8, oldest two left to /gallery/');
+  });
+
   test('markers missing → the build is served, never a half-rewritten page', () => {
     assert.equal(rewriteHome('<html><body>no payload</body></html>', { events: [], heads: [] }, '2026-10-31', RENDER), null);
   });

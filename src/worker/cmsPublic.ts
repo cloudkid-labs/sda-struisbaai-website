@@ -243,17 +243,19 @@ export async function serveCmsPage(
   return new Response(request.method === 'HEAD' ? null : out, { status: 200, headers: rewrittenHeaders(shell) });
 }
 
-/** The sitemap with every live CMS page appended. Production build only. */
+/** The sitemap with every live CMS page and published gallery appended. Production build only. */
 export async function serveSitemap(request: Request, env: PublicEnv): Promise<Response> {
   const asset = await env.ASSETS.fetch(request);
   if (!env.CMS || asset.status !== 200) return asset;
   try {
-    const slugs = await liveSlugs(env.CMS);
-    if (slugs.length === 0) return asset;
+    const [slugs, galleries] = await Promise.all([liveSlugs(env.CMS), publicGalleryList(env.CMS)]);
+    if (slugs.length === 0 && galleries.length === 0) return asset;
     const xml = await asset.clone().text();
     const origin = /<loc>(https?:\/\/[^/<]+)\//.exec(xml)?.[1];
     if (!origin || !xml.includes('</urlset>')) return asset;
-    const entries = slugs.map((s) => `<url><loc>${origin}/${s}/</loc><priority>0.5</priority></url>`).join('');
+    const entries = slugs.map((s) => `<url><loc>${origin}/${s}/</loc><priority>0.5</priority></url>`)
+      .concat(galleries.map((g) => `<url><loc>${origin}/gallery/${g.slug}/</loc><priority>0.4</priority></url>`))
+      .join('');
     const headers = new Headers(asset.headers);
     headers.delete('content-length');
     headers.delete('etag');
