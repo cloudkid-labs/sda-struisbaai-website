@@ -18,6 +18,13 @@ export type RouteSetting = { address: string; to: string };
  * name typed in (`name`, shown with the default avatar). One or the other.
  */
 export type ProfileSetting = { email: string; head?: string; name?: string; photo?: string };
+/**
+ * What GET /api/cms/profile answers: the name and picture the members area
+ * shows. `photo` is what Settings says (a headshot or an upload), falling back
+ * to the Google picture `picture` carries; both null shows the initials.
+ */
+export type MemberProfile = { email: string; name: string | null; photo: string | null; picture: string | null };
+
 /** An uploaded profile picture (POST /api/cms/media?kind=profile). */
 export const PROFILE_PHOTO = /^\/media\/profiles\/[a-z0-9-]+\.jpg$/;
 export const MAX_NAME = 80;

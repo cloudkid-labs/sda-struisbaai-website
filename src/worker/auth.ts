@@ -3,7 +3,8 @@
 /**
  * Google Sign-in (OIDC authorization-code flow with PKCE) for the members
  * area (/members: board mail and the CMS). Issues a signed session cookie;
- * never stores Google tokens.
+ * never stores Google tokens — the cookie carries the address, the display
+ * name and Google's picture URL, nothing Google can act on.
  *
  * Absent secrets mean "not configured" (devtest, local dev) — never a crash.
  * See src/worker/contact.ts for the guard-ordering and logging conventions.
@@ -46,12 +47,19 @@ export function boardMailEnabled(env: Pick<AuthEnv, 'BOARD_MAIL'>): boolean {
   return env.BOARD_MAIL !== 'off';
 }
 
-export type SessionCheck = { ok: true; email: string } | { ok: false; outcome: 'unauthorised' | 'not-configured' };
+export type SessionCheck = { ok: true; email: string; name: string; picture: string } | { ok: false; outcome: 'unauthorised' | 'not-configured' };
 
 const FLOW_COOKIE = '__Host-kerkraad_flow';
 const SESSION_COOKIE = '__Host-kerkraad';
 const FLOW_MINUTES = 10;
 const SESSION_HOURS = 8;
+/** As long as Settings allows a typed name; a longer one is cut, not refused. */
+const NAME_MAX = 80;
+/**
+ * The only picture URLs a session may carry: Google's own profile host. The
+ * claim is never trusted to be a URL the members page would fetch.
+ */
+const GOOGLE_PICTURE = /^https:\/\/lh[0-9]\.googleusercontent\.com\//;
 
 function b64urlEncode(bytes: Uint8Array): string {
   let s = '';
@@ -205,9 +213,22 @@ function json(body: unknown, status: number): Response {
 }
 
 /** Signs `email` into a session-cookie value. Exported for tests. */
-export async function signSession(email: string, secret: string, issuedAt = Date.now()): Promise<string> {
+export async function signSession(
+  email: string,
+  secret: string,
+  issuedAt = Date.now(),
+  profile: { name?: string; picture?: string } = {},
+): Promise<string> {
   const payload = b64urlEncode(
-    new TextEncoder().encode(JSON.stringify({ email, iat: issuedAt, exp: issuedAt + SESSION_HOURS * 3_600_000 })),
+    new TextEncoder().encode(
+      JSON.stringify({
+        email,
+        name: profile.name ?? '',
+        picture: profile.picture ?? '',
+        iat: issuedAt,
+        exp: issuedAt + SESSION_HOURS * 3_600_000,
+      }),
+    ),
   );
   return `${payload}.${await hmac(secret, payload)}`;
 }
@@ -227,7 +248,7 @@ export async function verifySession(request: Request, env: AuthEnv): Promise<Ses
   if (!timingEqual(sig, await hmac(env.SESSION_SECRET, payload))) {
     return { ok: false, outcome: 'unauthorised' };
   }
-  let parsed: { email?: unknown; exp?: unknown };
+  let parsed: { email?: unknown; name?: unknown; picture?: unknown; exp?: unknown };
   try {
     parsed = JSON.parse(new TextDecoder().decode(b64urlDecode(payload)));
   } catch {
@@ -239,7 +260,12 @@ export async function verifySession(request: Request, env: AuthEnv): Promise<Ses
   if (!allowList(env).has(parsed.email.toLowerCase())) {
     return { ok: false, outcome: 'unauthorised' };
   }
-  return { ok: true, email: parsed.email };
+  return {
+    ok: true,
+    email: parsed.email,
+    name: typeof parsed.name === 'string' ? parsed.name : '',
+    picture: typeof parsed.picture === 'string' ? parsed.picture : '',
+  };
 }
 
 /** GET /auth/login — starts the flow, stores state in a signed cookie. */
@@ -257,7 +283,7 @@ export async function handleAuthLogin(request: Request, env: AuthEnv): Promise<R
     client_id: env.GOOGLE_CLIENT_ID!,
     redirect_uri: `${origin}/auth/callback`,
     response_type: 'code',
-    scope: 'openid email',
+    scope: 'openid email profile',
     state,
     nonce,
     code_challenge: await pkceChallenge(verifier),
@@ -275,7 +301,16 @@ export async function handleAuthLogin(request: Request, env: AuthEnv): Promise<R
   });
 }
 
-type IdClaims = { iss?: unknown; aud?: unknown; exp?: unknown; nonce?: unknown; email?: unknown; email_verified?: unknown };
+type IdClaims = {
+  iss?: unknown;
+  aud?: unknown;
+  exp?: unknown;
+  nonce?: unknown;
+  email?: unknown;
+  email_verified?: unknown;
+  name?: unknown;
+  picture?: unknown;
+};
 
 /** GET /auth/callback — finishes the flow, sets the session, redirects home. */
 export async function handleAuthCallback(request: Request, env: AuthEnv): Promise<Response> {
@@ -357,7 +392,10 @@ export async function handleAuthCallback(request: Request, env: AuthEnv): Promis
     return new Response(null, { status: 303, headers: { ...headers, Location: '/no-access/' } });
   }
 
-  const session = await signSession(email, env.SESSION_SECRET!);
+  const session = await signSession(email, env.SESSION_SECRET!, Date.now(), {
+    name: typeof claims.name === 'string' ? claims.name.replace(/\s+/g, ' ').trim().slice(0, NAME_MAX) : '',
+    picture: typeof claims.picture === 'string' && claims.picture.length <= 512 && GOOGLE_PICTURE.test(claims.picture) ? claims.picture : '',
+  });
   // Two Set-Cookie headers, never one folded line: RFC 6265 forbids folding
   // and browsers keep only the first cookie in a folded header — which used
   // to cost exactly the session this response exists to set.
@@ -400,6 +438,8 @@ export async function handleMailSession(request: Request, env: AuthEnv): Promise
   const check = await verifySession(request, env);
   if (!check.ok) return json({ ok: false, outcome: check.outcome }, check.outcome === 'not-configured' ? 503 : 401);
   const roles = { admin: isAdmin(env, check.email), superAdmin: isSuperAdmin(env, check.email) };
-  if (!boardMailEnabled(env)) return json({ ok: true, email: check.email, mail: false, ...roles }, 200);
-  return json({ ok: true, email: check.email, mail: true, ...roles, allowedFrom: allowedFrom(env, check.email) }, 200);
+  // The Google identity the members page shows until Settings names its own.
+  const who = { name: check.name || null, picture: check.picture || null };
+  if (!boardMailEnabled(env)) return json({ ok: true, email: check.email, ...who, mail: false, ...roles }, 200);
+  return json({ ok: true, email: check.email, ...who, mail: true, ...roles, allowedFrom: allowedFrom(env, check.email) }, 200);
 }

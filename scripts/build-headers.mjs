@@ -93,7 +93,10 @@ const CSP = [
   // i.ytimg.com: the preview card's thumbnail. A cookieless CDN, and the one
   // Google host the visitor's browser touches before a deliberate click — the
   // video data itself comes through /api/latest-video (C-60).
-  "img-src 'self' data: https://*.tile.openstreetmap.org https://i.ytimg.com",
+  // lh3.googleusercontent.com: the Google profile picture the members page
+  // shows when Settings names none. The Worker accepts only this host in a
+  // session (src/worker/auth.ts), so the policy and the check agree.
+  "img-src 'self' data: https://*.tile.openstreetmap.org https://i.ytimg.com https://lh3.googleusercontent.com",
   // /api/live-status, /api/contact and the transformer probe are all same-origin.
   // www.youtube.com: the card's reachability probe (no-cors fetch of the
   // embed URL). Deliberately the ONLY Google host here: on a looping network
