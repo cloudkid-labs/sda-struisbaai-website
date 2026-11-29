@@ -44,5 +44,9 @@ export const CHURCH_SITE = defineChurchSite({
     { id: 'faq', type: 'faq' },
     { id: 'image', type: 'image' },
     { id: 'link-list', type: 'linkList' },
+    // Photo Galleries under Resources. Removing this entry, or setting
+    // `enabled: false`, unpublishes the section; an empty gallery list hides
+    // it too (src/data/gallerySection.ts).
+    { id: 'photo-galleries', type: 'gallery', page: 'home' },
   ],
 });

@@ -15,7 +15,7 @@
  * Runs in CI after `npm run build`.
  */
 import { readFileSync } from 'node:fs';
-import { renderAboutSection, renderEventsSection, renderPageRoot, renderWeekSection } from '../src/worker/cmsRender.tsx';
+import { renderAboutSection, renderEventsSection, renderGallerySection, renderPageRoot, renderWeekSection } from '../src/worker/cmsRender.tsx';
 import { findElement } from '../src/worker/cmsPublic.ts';
 
 const read = (path) => readFileSync(new URL(`../dist/${path}`, import.meta.url), 'utf8');
@@ -46,9 +46,16 @@ function check(name, built, rendered) {
 
 const home = read('index.html');
 const payload = payloadOf(home, 'cms-home');
-check('homepage #week', slice(home, /<section id="week"/, 'section'), renderWeekSection(payload));
+// Visibility config may remove any of these from the build, and a removed
+// section has nothing for the Worker to render into — skip it, do not fail.
+const week = findElement(home, /<section id="week"/, 'section');
+if (week) check('homepage #week', home.slice(...week), renderWeekSection(payload));
 check('homepage #geleenthede', slice(home, /<section id="geleenthede"/, 'section'), renderEventsSection(payload));
 check('homepage #oor', slice(home, /<section id="oor"/, 'section'), renderAboutSection(payload));
+// The Photo Galleries block is a configurable section (src/data/churchSite.ts),
+// so it is absent from a build that switched it off — not a failure then.
+const gallery = findElement(home, /<section id="galery"/, 'section');
+if (gallery) check('homepage #galery', home.slice(...gallery), renderGallerySection(payload));
 
 const shell = read('page-shell/index.html');
 const shellPayload = payloadOf(shell, 'cms-page');

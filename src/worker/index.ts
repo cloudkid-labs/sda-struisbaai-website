@@ -22,7 +22,7 @@ import { serveMedia } from './cmsMedia';
 import { serveGalleryPhoto } from './gallery';
 import { serveGalleryPage } from './galleryPublic';
 import { serveCmsPage, serveHome, serveSitemap } from './cmsPublic';
-import { renderAboutSection, renderEventsSection, renderPageRoot, renderWeekSection } from './cmsRender';
+import { renderAboutSection, renderEventsSection, renderGallerySection, renderPageRoot, renderWeekSection } from './cmsRender';
 import { withSettings } from './settings';
 import { FEATURE_FLAGS } from '../data/featureFlags';
 
@@ -38,7 +38,13 @@ export type Env = LiveStatusEnv &
   };
 
 /** The React renders the Worker writes into built pages — C-70. */
-const RENDER = { week: renderWeekSection, events: renderEventsSection, about: renderAboutSection, page: renderPageRoot };
+const RENDER = {
+  week: renderWeekSection,
+  events: renderEventsSection,
+  about: renderAboutSection,
+  gallery: renderGallerySection,
+  page: renderPageRoot,
+};
 
 /**
  * A headshot master, but not one of the pre-resized copies under `fallback/`.

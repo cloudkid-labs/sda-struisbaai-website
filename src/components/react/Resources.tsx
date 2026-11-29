@@ -1,9 +1,12 @@
 import { useLanguage } from '../../context/LanguageContext';
+import { GALLERY_SECTION_ENABLED } from '../../data/gallerySection';
 import { homeCopy } from '../../data/homeCopy';
 import { resources } from '../../data/resources';
 import { withBase } from '../../lib/base';
+import type { GallerySummary } from '../../lib/gallery';
+import { GalleryPreview } from './GalleryPreview';
 
-export function Resources() {
+export function Resources({ galleries = [] }: { galleries?: GallerySummary[] }) {
   const { lang } = useLanguage();
   const t = homeCopy[lang];
 
@@ -31,6 +34,7 @@ export function Resources() {
           </a>
         ))}
       </div>
+      {GALLERY_SECTION_ENABLED && <GalleryPreview galleries={galleries} />}
     </section>
   );
 }

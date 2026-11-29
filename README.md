@@ -49,6 +49,14 @@ environment. Register each environment's `/auth/callback` URL with the
 Struisbaai Google OAuth app. After devtest verification, set the production
 GitHub Actions variable `PUBLIC_GALLERY_ENABLED` to `true` to show the navigation link.
 
+The homepage's Photo Galleries section sits under Resources. It is configured,
+not hardcoded: `src/data/churchSite.ts` declares the `photo-galleries` section
+and `src/data/uiConfig.ts` sets `'home.photo-galleries'` (set it to `false`, or
+remove the section entry, to hide it). It also needs at least one published
+gallery - the Worker reads the published list per request, so an empty list
+leaves no heading or link behind and publishing a gallery makes the section
+appear without a rebuild.
+
 The church confirmed `sdastruisbaai.co.za` as its production domain, and the default Worker is configured to bind it as a Cloudflare Custom Domain on deployment. The domain must be an active Cloudflare zone without a conflicting CNAME. Contact details, board accounts, social channels, and content also need confirmation before production services are enabled. The extracted site still contains Tygerberg-specific copy and contact values; review and replace those before public launch. Do not add Tygerberg mail addresses, R2 buckets, OAuth accounts, or other infrastructure to this repository.
 
 ## Site content

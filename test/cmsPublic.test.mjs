@@ -15,11 +15,17 @@ import { UI_CONFIG } from '../src/data/uiConfig.ts';
  */
 
 const { buildHomePayload } = await import('../src/lib/cms/payload.ts');
-const { renderWeekSection, renderEventsSection, renderAboutSection, renderPageRoot } = await import('../src/worker/cmsRender.tsx');
+const { renderWeekSection, renderEventsSection, renderAboutSection, renderGallerySection, renderPageRoot } = await import('../src/worker/cmsRender.tsx');
 const { rebuildEventPages } = await import('../src/worker/cmsStore.ts');
 const { rewriteHome, serveHome, serveCmsPage, findElement } = await import('../src/worker/cmsPublic.ts');
 
-const RENDER = { week: renderWeekSection, events: renderEventsSection, about: renderAboutSection, page: renderPageRoot };
+const RENDER = {
+  week: renderWeekSection,
+  events: renderEventsSection,
+  about: renderAboutSection,
+  gallery: renderGallerySection,
+  page: renderPageRoot,
+};
 
 /** The homepage as the build would emit it, reduced to what the Worker edits. */
 function builtHome() {
@@ -27,7 +33,7 @@ function builtHome() {
   const week = isVisible(UI_CONFIG, 'home.this-week') ? renderWeekSection(payload) : '';
   return `<!doctype html><html lang="af"><head><title>Home</title></head><body>
 <script type="application/json" id="cms-home">${scriptJson(payload)}</script>
-<astro-island><div><main>${week}${renderEventsSection(payload)}${renderAboutSection(payload)}</main></div></astro-island>
+<astro-island><div><main>${week}${renderEventsSection(payload)}${renderAboutSection(payload)}${renderGallerySection(payload)}</main></div></astro-island>
 </body></html>`;
 }
 
@@ -73,6 +79,15 @@ async function bucketWith({ events, heads, pages = [], live = [] } = {}) {
   if (heads) await b.put('content/heads.json', JSON.stringify({ rev: 1, items: heads }));
   for (const page of pages) await b.put(`pages/draft/${page.slug}.json`, JSON.stringify({ rev: 1, page }));
   for (const page of live) await b.put(`pages/live/${page.slug}.json`, JSON.stringify({ page }));
+  return b;
+}
+
+/** A gallery record as `handleGalleries` stores it: live metadata drives the list. */
+async function bucketWithGallery(slug, summary) {
+  const b = r2Mock();
+  await b.put(`galleries/records/${slug}.json`, JSON.stringify({ slug, rev: 2, draft: summary, published: summary }), {
+    customMetadata: { live: JSON.stringify({ title: summary.title, date: summary.date, cover: summary.cover }) },
+  });
   return b;
 }
 
@@ -158,6 +173,36 @@ describe('the homepage', () => {
     const html = renderEventsSection(buildHomePayload());
     assert.match(html, /^<section id="geleenthede"/);
     assert.match(html, /geen komende geleenthede/);
+  });
+
+  test('a published gallery fills the Resources section; zero galleries leave it hidden', async () => {
+    const summary = {
+      title: { af: 'Jeugsabbat', en: 'Youth Sabbath' },
+      date: '2026-11-28',
+      cover: 'a'.repeat(64),
+    };
+    const res = await serveHome(
+      new Request('https://x/'),
+      { ASSETS: assets, CMS: await bucketWithGallery('jeugsabbat', summary) },
+      RENDER,
+      new Date('2026-11-29T08:00:00Z'),
+    );
+    const html = await res.text();
+    const payload = payloadIn(html);
+    assert.deepEqual(payload.galleries.map((g) => g.slug), ['jeugsabbat']);
+    assert.deepEqual(Object.keys(payload.galleries[0]).sort(), ['cover', 'date', 'slug', 'title'], 'no draft photos or rev reach the page');
+    assert.equal(section(html, 'galery'), renderGallerySection(payload), 'hydration-exact');
+    assert.match(section(html, 'galery'), /href="\/gallery\/jeugsabbat\/"/);
+    assert.match(section(html, 'galery'), new RegExp(`/media/gallery/jeugsabbat/${summary.cover}/thumb\\.webp`));
+
+    const empty = await (await serveHome(
+      new Request('https://x/'),
+      { ASSETS: assets, CMS: r2Mock() },
+      RENDER,
+      new Date('2026-11-29T08:00:00Z'),
+    )).text();
+    assert.deepEqual(payloadIn(empty).galleries, []);
+    assert.match(empty, /<section id="galery" hidden=""/, 'no heading or link for an empty list');
   });
 
   test('markers missing → the build is served, never a half-rewritten page', () => {

@@ -1,3 +1,5 @@
+import type { GallerySummary } from '../gallery';
+
 /**
  * The CMS content model (C-70). Every visitor-facing string is a pair, so the
  * language toggle has something to switch to; Afrikaans is the default.
@@ -130,6 +132,8 @@ export type HomePayload = {
   events: PublicEvent[];
   heads: PublicHead[];
   eventPages: PublicEventPage[];
+  /** Published galleries only; the homepage section hides while this is empty. */
+  galleries: GallerySummary[];
 };
 
 export type PagePayload = { page: PublicPage };
