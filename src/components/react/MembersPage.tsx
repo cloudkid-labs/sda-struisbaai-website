@@ -10,16 +10,17 @@ import { BoardMail } from './BoardMail';
 import { CmsEvents } from './cms/CmsEvents';
 import { CmsHeads } from './cms/CmsHeads';
 import { CmsPages } from './cms/CmsPages';
+import { CmsGalleries } from './cms/CmsGalleries';
 import { RecentChanges } from './cms/RecentChanges';
 import { isUnread, type ThreadLike } from '../../lib/mailUnread';
 import { SettingsPanel } from './cms/SettingsPanel';
 import { Avatar } from './Avatar';
 
 type Tab = 'mail' | 'content' | 'test' | 'settings';
-type Section = 'events' | 'heads' | 'pages';
+type Section = 'events' | 'heads' | 'pages' | 'galleries';
 type Phase = 'loading' | 'ready' | 'not-configured' | 'error';
 
-const SECTIONS: Section[] = ['events', 'heads', 'pages'];
+const SECTIONS: Section[] = ['events', 'heads', 'pages', 'galleries'];
 
 function readLocation(): { tab: Tab; section: Section } {
   if (typeof window === 'undefined') return { tab: 'mail', section: 'events' };
@@ -190,6 +191,7 @@ function MembersContent() {
     events: t.sectionEvents,
     heads: t.sectionHeads,
     pages: t.sectionPages,
+    galleries: t.sectionGalleries,
   };
 
   return (
@@ -287,6 +289,7 @@ function MembersContent() {
                   {section === 'events' && <CmsEvents onOpenPage={openPageFromEvents} />}
                   {section === 'heads' && <CmsHeads />}
                   {section === 'pages' && <CmsPages initialSlug={openPage} />}
+                  {section === 'galleries' && <CmsGalleries />}
                   <RecentChanges refreshKey={section} />
                 </div>
               )}

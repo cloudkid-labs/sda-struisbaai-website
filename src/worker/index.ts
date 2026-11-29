@@ -19,6 +19,8 @@ import { requestFacts, requestLogEntry } from './requestLog';
 import { isLegacyBoardPath, isMembersPath, legacyBoardRedirect, membersGate, noAccess } from './members';
 import { handleCms, type CmsEnv } from './cms';
 import { serveMedia } from './cmsMedia';
+import { serveGalleryPhoto } from './gallery';
+import { serveGalleryPage } from './galleryPublic';
 import { serveCmsPage, serveHome, serveSitemap } from './cmsPublic';
 import { renderAboutSection, renderEventsSection, renderPageRoot, renderWeekSection } from './cmsRender';
 import { withSettings } from './settings';
@@ -199,6 +201,14 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
   if (pathname.startsWith('/api/cms/')) {
     return handleCms(request, env);
+  }
+
+  if (pathname.startsWith('/media/gallery/')) {
+    return serveGalleryPhoto(request, env, ctx);
+  }
+
+  if (pathname === '/gallery' || pathname.startsWith('/gallery/')) {
+    return serveGalleryPage(request, env);
   }
 
   if (pathname.startsWith('/media/')) {

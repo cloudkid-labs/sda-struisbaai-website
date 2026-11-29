@@ -1,0 +1,12 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { GalleryPage } from '../../components/react/GalleryPage';
+import { galleryCopy } from '../../data/galleryCopy';
+import { GALLERY_PAYLOAD_ID } from '../../lib/gallery';
+import '@cloudkid-labs/sda-church-site-core/gallery.css';
+---
+
+<Layout title={galleryCopy.af.title} description={galleryCopy.af.browse}>
+  <script is:inline id={GALLERY_PAYLOAD_ID} type="application/json">{"galleries":[]}</script>
+  <GalleryPage client:load />
+</Layout>

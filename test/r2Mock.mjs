@@ -17,6 +17,7 @@ export function r2Mock() {
     httpEtag: `"${entry.etag}"`,
     size: entry.bytes.length,
     httpMetadata: entry.httpMetadata,
+    customMetadata: entry.customMetadata,
     get body() {
       return new Response(entry.bytes).body;
     },
@@ -47,21 +48,28 @@ export function r2Mock() {
       return entry ? objectOf(key, entry) : null;
     },
     async put(key, value, opts = {}) {
+      const bytes = await toBytes(value);
       const current = store.get(key);
       if (opts.onlyIf?.etagMatches && current?.etag !== opts.onlyIf.etagMatches) return null;
-      const entry = { bytes: await toBytes(value), etag: `e${++etagSeq}`, httpMetadata: opts.httpMetadata ?? {} };
+      const dnm = opts.onlyIf?.etagDoesNotMatch;
+      if (dnm && current && (dnm === '*' || current.etag === dnm)) return null;
+      const entry = { bytes, etag: `e${++etagSeq}`, httpMetadata: opts.httpMetadata ?? {}, customMetadata: opts.customMetadata };
       store.set(key, entry);
       return objectOf(key, entry);
     },
     async delete(key) {
       store.delete(key);
     },
-    async list({ prefix = '', limit = 1000, cursor } = {}) {
+    async list({ prefix = '', limit = 1000, cursor, include } = {}) {
       const all = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
       const start = cursor ? Number(cursor) : 0;
       const page = all.slice(start, start + limit);
       const truncated = start + limit < all.length;
-      return { objects: page.map((key) => ({ key })), truncated, cursor: truncated ? String(start + limit) : undefined };
+      return {
+        objects: page.map(key => include?.includes('customMetadata') ? objectOf(key, store.get(key)) : { key }),
+        truncated,
+        cursor: truncated ? String(start + limit) : undefined,
+      };
     },
   };
 }

@@ -1,0 +1,283 @@
+import { useEffect, useState } from 'react';
+import { useLanguage } from '../../../context/LanguageContext';
+import { withBase } from '../../../lib/base';
+import { johannesburgDate } from '../../../lib/cms/time';
+import { emptyGalleryText, type GalleryDraft, type GalleryRecord, type GalleryText } from '../../../lib/gallery';
+import { buttonPrimary, buttonSecondary, cardClass } from './ui';
+
+const labels = {
+  af: {
+    heading: 'Fotogalerye', create: 'Nuwe galery', open: 'Maak galery oop', choose: 'Kies ’n galery',
+    loading: 'Laai tans…', slug: 'Kort URL-naam', slugHelp: 'Gebruik kleinletters, syfers en koppeltekens.',
+    title: 'Titel', date: 'Datum', add: 'Voeg JPEG- of PNG-foto’s by (tot 5 MB elk)',
+    alt: 'Alternatiewe teks', caption: 'Onderskrif', cover: 'Voorbladfoto', photo: 'Foto',
+    up: 'Skuif op', down: 'Skuif af', remove: 'Verwyder uit galery', retry: 'Probeer weer',
+    save: 'Stoor konsep', publish: 'Publiseer', unpublish: 'Ontpubliseer', view: 'Besoek openbare galery',
+    saved: 'Konsep gestoor.', live: 'Gepubliseer.', hidden: 'Galery ontpubliseer.',
+    working: 'Besig…', ready: 'Gereed', pending: 'Wag', draft: 'Konsep',
+    failed: 'Die versoek het misluk. Probeer weer.',
+    conflict: 'Die galery het intussen verander. Kopieer jou ongestoorde wysigings en herlaai die galery.',
+    invalid: 'Kontroleer die URL-naam, titels, datum en fotobesonderhede.',
+    'publish-invalid': 'Kies ’n voorbladfoto en voeg alternatiewe teks in albei tale by elke foto.',
+    'transform-unavailable': 'Cloudflare kon die foto nie verwerk nie. Probeer weer.',
+    'not-configured': 'Galeryberging of Cloudflare Images is nog nie opgestel nie.',
+    size: 'Die foto mag hoogstens 5 MB wees.', type: 'Kies ’n geldige JPEG- of PNG-foto.',
+    'photo-limit': 'Hierdie galery kan hoogstens 200 foto’s bevat.',
+  },
+  en: {
+    heading: 'Photo galleries', create: 'New gallery', open: 'Open gallery', choose: 'Choose a gallery',
+    loading: 'Loading…', slug: 'URL slug', slugHelp: 'Use lowercase letters, numbers and hyphens.',
+    title: 'Title', date: 'Date', add: 'Add JPEG or PNG photos (up to 5 MB each)',
+    alt: 'Alt text', caption: 'Caption', cover: 'Cover photo', photo: 'Photo',
+    up: 'Move up', down: 'Move down', remove: 'Remove from gallery', retry: 'Retry',
+    save: 'Save draft', publish: 'Publish', unpublish: 'Unpublish', view: 'Visit public gallery',
+    saved: 'Draft saved.', live: 'Published.', hidden: 'Gallery unpublished.',
+    working: 'Working…', ready: 'Ready', pending: 'Queued', draft: 'Draft',
+    failed: 'The request failed. Try again.',
+    conflict: 'The gallery changed while you were editing. Copy your unsaved changes and reopen the gallery.',
+    invalid: 'Check the slug, titles, date and photo details.',
+    'publish-invalid': 'Choose a cover and add alt text in both languages for every photo.',
+    'transform-unavailable': 'Cloudflare could not process the photo. Try again.',
+    'not-configured': 'Gallery storage or Cloudflare Images is not configured yet.',
+    size: 'Photos must be 5 MB or smaller.', type: 'Choose a valid JPEG or PNG photo.',
+    'photo-limit': 'A gallery can hold up to 200 photos.',
+  },
+} as const;
+
+type Upload = { file: File; status: 'pending' | 'working' | 'ready' | 'failed'; error?: string };
+type Api = { slugs?: string[]; gallery?: GalleryRecord; outcome?: string };
+const endpoint = (slug?: string) => withBase('/api/cms/galleries') + (slug === undefined ? '' : '?slug=' + encodeURIComponent(slug));
+const inputClass = 'w-full rounded-lg border border-subtle bg-white p-2 text-ink';
+const newDraft = (): GalleryDraft => ({ title: emptyGalleryText(), date: johannesburgDate(new Date()), cover: '', photos: [] });
+
+async function call(url: string, init?: RequestInit) {
+  const response = await fetch(url, init);
+  const result = await response.json() as Api;
+  if (!response.ok) throw new Error(result.outcome ?? 'failed');
+  return result;
+}
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : 'failed';
+}
+
+function BilingualInputs({ label, value, onChange, max }: {
+  label: string; value: GalleryText; onChange: (value: GalleryText) => void; max: number;
+}) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      {(['af', 'en'] as const).map(locale => (
+        <label key={locale} className="grid gap-1">
+          {label} ({locale === 'af' ? 'Afrikaans' : 'English'})
+          <input className={inputClass} maxLength={max} lang={locale} value={value[locale]}
+            onChange={event => onChange({ ...value, [locale]: event.target.value })} />
+        </label>
+      ))}
+    </div>
+  );
+}
+
+export function CmsGalleries() {
+  const { lang } = useLanguage();
+  const copy = labels[lang];
+  const [slugs, setSlugs] = useState<string[] | null>(null);
+  const [selected, setSelected] = useState('');
+  const [open, setOpen] = useState(false);
+  const [record, setRecord] = useState<GalleryRecord | null>(null);
+  const [slug, setSlug] = useState('');
+  const [draft, setDraft] = useState(newDraft);
+  const [uploads, setUploads] = useState<Upload[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  function translate(key: string) {
+    return Object.hasOwn(copy, key) ? copy[key as keyof typeof copy] : copy.failed;
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    call(endpoint(), { signal: controller.signal }).then(result => setSlugs(result.slugs ?? []))
+      .catch(e => { if (!controller.signal.aborted) setError(message(e)); });
+    return () => controller.abort();
+  }, []);
+
+  function load(next: GalleryRecord | null) {
+    setRecord(next);
+    setDraft(next?.draft ?? newDraft());
+    setSlug(next?.slug ?? '');
+    setOpen(true);
+  }
+
+  async function run(action: () => Promise<void>) {
+    setError('');
+    setNotice('');
+    setBusy(true);
+    try { await action(); } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function save() {
+    if (record && JSON.stringify(draft) === JSON.stringify(record.draft)) return record;
+    const { gallery } = await call(endpoint(slug), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rev: record?.rev ?? 0, draft }),
+    });
+    if (!gallery) throw new Error('failed');
+    load(gallery);
+    setSelected(gallery.slug);
+    setSlugs(items => items?.includes(gallery.slug) ? items : [...(items ?? []), gallery.slug].sort());
+    return gallery;
+  }
+
+  function publication(action: 'publish' | 'unpublish') {
+    return run(async () => {
+      const base = action === 'publish' ? await save() : record;
+      if (!base) return;
+      const { gallery } = await call(endpoint(base.slug), {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rev: base.rev, action }),
+      });
+      if (!gallery) throw new Error('failed');
+      if (action === 'publish') load(gallery);
+      else setRecord(gallery);
+      setNotice(action === 'publish' ? 'live' : 'hidden');
+    });
+  }
+
+  function uploadFiles(batch: Upload[], start: number) {
+    setUploads(batch);
+    return run(async () => {
+      const saved = await save();
+      const url = endpoint(saved.slug);
+      for (let i = start; i < batch.length; i++) {
+        const upload = batch[i];
+        if (upload.status !== 'pending') continue;
+        const mark = (status: Upload['status'], error?: string) => {
+          setUploads(previous => previous.map((item, index) => index === i ? { ...item, status, error } : item));
+        };
+        mark('working');
+        try {
+          const { gallery } = await call(url, { method: 'POST', body: upload.file });
+          if (!gallery) throw new Error('failed');
+          load(gallery);
+          mark('ready');
+        } catch (e) { mark('failed', message(e)); }
+      }
+    }).catch(() => {});
+  }
+
+  function move(index: number, direction: number) {
+    const photos = [...draft.photos];
+    const other = index + direction;
+    [photos[index], photos[other]] = [photos[other], photos[index]];
+    setDraft({ ...draft, photos });
+  }
+
+  function remove(id: string) {
+    const photos = draft.photos.filter(photo => photo.id !== id);
+    setDraft({ ...draft, photos, cover: draft.cover === id ? photos[0]?.id ?? '' : draft.cover });
+  }
+
+  return (
+    <section className={cardClass} aria-label={copy.heading}>
+      <h2 className="mb-4 font-serif text-2xl text-navy">{copy.heading}</h2>
+      {!slugs && !error && <p role="status">{copy.loading}</p>}
+      {error && <p role="alert" className="mb-3 font-bold text-ink">{translate(error)}</p>}
+      {notice && <p role="status" className="mb-3">{translate(notice)}</p>}
+      <fieldset disabled={busy || !slugs} aria-busy={busy} className="min-w-0 space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <select aria-label={copy.choose} value={selected} className="rounded-lg border border-subtle bg-white p-2"
+            onChange={event => setSelected(event.target.value)}>
+            <option value="">{copy.choose}</option>
+            {slugs?.map(item => <option key={item}>{item}</option>)}
+          </select>
+          <button type="button" className={buttonSecondary} disabled={!selected} onClick={() => run(async () => {
+            const { gallery } = await call(endpoint(selected));
+            if (!gallery) throw new Error('failed');
+            setUploads([]);
+            load(gallery);
+          })}>{copy.open}</button>
+          <button type="button" className={buttonSecondary} onClick={() => {
+            setUploads([]);
+            setError('');
+            setNotice('');
+            setSelected('');
+            load(null);
+          }}>{copy.create}</button>
+        </div>
+        {open && (
+          <div className="space-y-4">
+            <p>{record?.published ? copy.live : copy.draft}</p>
+            <label className="grid gap-1">
+              {copy.slug}
+              <input className={inputClass} value={slug} maxLength={60} readOnly={!!record}
+                onChange={event => setSlug(event.target.value)} />
+              {!record && <small>{copy.slugHelp}</small>}
+            </label>
+            <BilingualInputs label={copy.title} value={draft.title} max={120} onChange={title => setDraft({ ...draft, title })} />
+            <label className="grid gap-1">{copy.date}
+              <input className={inputClass} type="date" value={draft.date}
+                onChange={event => setDraft({ ...draft, date: event.target.value })} />
+            </label>
+            {record && (
+              <label className="grid gap-1">{copy.add}
+                <input type="file" multiple accept="image/jpeg,image/png" onChange={event => {
+                  const batch: Upload[] = Array.from(event.target.files ?? [], file => ({ file, status: 'pending' }));
+                  event.target.value = '';
+                  if (batch.length) void uploadFiles(batch, 0);
+                }} />
+              </label>
+            )}
+            {!!uploads.length && (
+              <ul className="space-y-1" aria-live="polite">
+                {uploads.map((upload, index) => (
+                  <li key={index}>
+                    {upload.file.name} · {translate(upload.error ?? upload.status)}{' '}
+                    {(upload.status === 'failed' || upload.status === 'pending') && (
+                      <button type="button" className="font-bold underline" onClick={() => {
+                        void uploadFiles(uploads.map((item, i) => i === index ? { ...item, status: 'pending' } : item), index);
+                      }}>{copy.retry}</button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {draft.photos.map((photo, index) => (
+              <fieldset key={photo.id} className="min-w-0 space-y-3 rounded-lg border border-subtle p-3">
+                <legend className="px-1 font-bold">{copy.photo} {index + 1}</legend>
+                <img className="h-28 w-auto rounded" src={withBase('/api/cms/gallery-photo') +
+                  '?slug=' + encodeURIComponent(slug) + '&id=' + photo.id} alt={photo.alt[lang]} loading="lazy" />
+                <BilingualInputs label={copy.alt} value={photo.alt} max={240} onChange={alt => {
+                  setDraft({ ...draft, photos: draft.photos.map(item => item.id === photo.id ? { ...item, alt } : item) });
+                }} />
+                <BilingualInputs label={copy.caption} value={photo.caption} max={400} onChange={caption => {
+                  setDraft({ ...draft, photos: draft.photos.map(item => item.id === photo.id ? { ...item, caption } : item) });
+                }} />
+                <label className="flex items-center gap-2">
+                  <input type="radio" name="gallery-cover" checked={draft.cover === photo.id}
+                    onChange={() => setDraft({ ...draft, cover: photo.id })} />{copy.cover}
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={buttonSecondary} disabled={!index} onClick={() => move(index, -1)}>{copy.up}</button>
+                  <button type="button" className={buttonSecondary} disabled={index === draft.photos.length - 1} onClick={() => move(index, 1)}>{copy.down}</button>
+                  <button type="button" className={buttonSecondary} onClick={() => remove(photo.id)}>{copy.remove}</button>
+                </div>
+              </fieldset>
+            ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); })}>{copy.save}</button>
+              {record && <button type="button" className={buttonSecondary} onClick={() => publication('publish')}>{copy.publish}</button>}
+              {record?.published && (
+                <>
+                  <button type="button" className={buttonSecondary} onClick={() => publication('unpublish')}>{copy.unpublish}</button>
+                  <a className="font-bold underline" href={withBase('/gallery/' + slug + '/')}>{copy.view}</a>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </fieldset>
+    </section>
+  );
+}

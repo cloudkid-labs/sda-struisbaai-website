@@ -37,6 +37,7 @@ jobs:
         run: npm run build
         env:
           PUBLIC_INDEXABLE: 'false'
+          PUBLIC_GALLERY_ENABLED: 'true'
           PUBLIC_SITE_URL: 'https://struisbaai-sda.cloudkid.link'
           PUBLIC_APP_COMMIT: ${{ github.sha }}
           PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}

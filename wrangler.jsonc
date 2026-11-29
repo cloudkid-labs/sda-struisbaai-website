@@ -3,6 +3,8 @@
   "name": "struisbaai-sda-website",
   "routes": [{ "pattern": "sdastruisbaai.co.za", "custom_domain": true }],
   "main": "src/worker/index.ts",
+  "images": { "binding": "IMAGES" },
+  "r2_buckets": [{ "binding": "CMS", "bucket_name": "struisbaai-cms" }],
   "compatibility_date": "2025-01-09",
   "assets": {
     "directory": "./dist",
@@ -29,7 +31,6 @@
     "LIVE_CHECK_CRON": "* 9-12 * * 6",
     "LIVE_CHECK_TZ": "Africa/Johannesburg",
     "TURNSTILE_HOSTNAMES": "",
-    "BOARD_ALLOWED_EMAILS": "",
     "BOARD_SEND_AS": "",
     "BOARD_ADMIN_EMAILS": "",
     "BOARD_ADMIN_ONLY_EMAILS": "",
@@ -43,6 +44,8 @@
   },
   "env": {
     "devtest": {
+      "images": { "binding": "IMAGES" },
+      "r2_buckets": [{ "binding": "CMS", "bucket_name": "struisbaai-cms-devtest" }],
       "name": "struisbaai-sda-website-devtest",
       "routes": [{ "pattern": "struisbaai-sda.cloudkid.link", "custom_domain": true }],
       "define": {
@@ -52,7 +55,6 @@
         "LIVE_CHECK_CRON": "* 9-12 * * 6",
         "LIVE_CHECK_TZ": "Africa/Johannesburg",
         "TURNSTILE_HOSTNAMES": "struisbaai-sda.cloudkid.link",
-        "BOARD_ALLOWED_EMAILS": "",
         "BOARD_SEND_AS": "",
         "BOARD_ADMIN_EMAILS": "",
         "BOARD_ADMIN_ONLY_EMAILS": "",

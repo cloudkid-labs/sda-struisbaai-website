@@ -52,6 +52,7 @@ export const RESERVED_SLUGS = new Set([
   'no-access',
   'og-image',
   'page-shell',
+  'gallery',
   'privacy',
   'robots',
   'sitemap',

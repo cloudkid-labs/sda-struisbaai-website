@@ -44,6 +44,7 @@ jobs:
           PUBLIC_SITE_URL: 'https://sdastruisbaai.co.za'
           PUBLIC_APP_COMMIT: ${{ github.sha }}
           PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
+          PUBLIC_GALLERY_ENABLED: ${{ vars.PUBLIC_GALLERY_ENABLED }}
 
       - name: Check contact email recipients
         env:
