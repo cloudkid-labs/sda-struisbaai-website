@@ -122,6 +122,10 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   };
   const saved = await record(await f.admin('PUT', { rev: withSecond.rev, draft: edited }));
   const published = await record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
+  const audit = await (await f.admin('GET', undefined, '/api/cms/audit?limit=25')).json();
+  assert.deepEqual(audit.items.map(item => item.action).sort(),
+    ['gallery.create', 'gallery.publish', 'gallery.save']);
+  assert.ok(audit.items.every(item => item.by === editor && item.target === '/gallery/' + slug + '/'));
   const detail = await (await f.call('GET', '/gallery/' + slug + '/')).text();
   assert.match(detail, /Jeugsabbat/);
   assert.match(detail, /href="[^"]+\/full\.webp"/);
@@ -154,6 +158,9 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   assert.equal((await f.call('GET', second)).status, 200);
   await Promise.all(f.pending);
   await record(await f.admin('PATCH', { rev: republished.rev, action: 'unpublish' }));
+  const traced = await (await f.admin('GET', undefined, '/api/cms/audit?limit=25')).json();
+  assert.deepEqual(traced.items.map(item => item.action).sort(),
+    ['gallery.create', 'gallery.publish', 'gallery.publish', 'gallery.save', 'gallery.save', 'gallery.unpublish']);
   assert.equal((await f.call('GET', second)).status, 404, 'unpublish revokes cached photo');
   assert.equal((await f.call('GET', '/gallery/' + slug + '/')).status, 404);
   assert.doesNotMatch(await (await f.call('GET', '/gallery/')).text(), /Jeugsabbat/);
@@ -171,6 +178,9 @@ test('invalid uploads, failed transforms, retries and conditional writes leave a
   assert.equal((await record(await f.admin('GET'))).draft.photos.length, 0);
   f.fail(false);
   const uploaded = await record(await f.admin('POST', jpeg(1)));
+  const noAlt = await f.admin('PATCH', { rev: uploaded.rev, action: 'publish' });
+  assert.equal(noAlt.status, 400, 'publish needs alt text in both languages');
+  assert.equal((await noAlt.json()).outcome, 'publish-invalid');
   const update = () => f.admin('PUT', { rev: uploaded.rev, draft: uploaded.draft });
   assert.deepEqual((await Promise.all([update(), update()])).map(r => r.status).sort(), [200, 409]);
   const final = await record(await f.admin('GET'));

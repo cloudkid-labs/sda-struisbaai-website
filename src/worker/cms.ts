@@ -298,7 +298,7 @@ export async function handleCms(request: Request, env: CmsEnv): Promise<Response
   const { pathname } = new URL(request.url);
   switch (pathname) {
     case '/api/cms/galleries':
-      return handleGalleries(request, env, g.bucket, current => readBody(current, 2 * 1024 * 1024));
+      return handleGalleries(request, env, g.bucket, g.email, current => readBody(current, 2 * 1024 * 1024));
     case '/api/cms/gallery-photo':
       return serveDraftGalleryPhoto(request, g.bucket);
     case '/api/cms/events':

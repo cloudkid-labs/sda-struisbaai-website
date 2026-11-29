@@ -1,4 +1,5 @@
 import { imageSize, sniffImage, stripImageMetadata } from '../lib/cms/imageMeta';
+import { audit } from './cmsStore';
 import { MAX_UPLOAD_BYTES } from './cmsMedia';
 import { isValidSlug, isIsoDate } from '../lib/cms/validate';
 import {
@@ -176,7 +177,13 @@ type ReadBody = (request: Request) => Promise<
   { ok: true; body: Record<string, unknown> } | { ok: false; response: Response }
 >;
 
-export async function handleGalleries(request: Request, env: GalleryEnv, bucket: R2Bucket, readBody: ReadBody) {
+export async function handleGalleries(
+  request: Request,
+  env: GalleryEnv,
+  bucket: R2Bucket,
+  by: string,
+  readBody: ReadBody,
+) {
   const url = new URL(request.url);
   const slug = url.searchParams.get('slug');
   if (request.method === 'GET' && slug === null) {
@@ -213,9 +220,13 @@ export async function handleGalleries(request: Request, env: GalleryEnv, bucket:
     else if (input.body.action === 'unpublish') next.published = null;
     else return json({ ok: false, outcome: 'publish-invalid' }, 400);
   }
-  return await writeRecord(bucket, next, current)
-    ? json({ ok: true, gallery: next })
-    : json({ ok: false, outcome: 'conflict' }, 409);
+  const written = await writeRecord(bucket, next, current);
+  if (!written) return json({ ok: false, outcome: 'conflict' }, 409);
+  const action = request.method === 'PUT'
+    ? (current ? 'gallery.save' : 'gallery.create')
+    : (next.published ? 'gallery.publish' : 'gallery.unpublish');
+  await audit(bucket, { by, action, target: `/gallery/${slug}/` });
+  return json({ ok: true, gallery: next });
 }
 
 async function photoResponse(bucket: R2Bucket, slug: string, id: string, slot: Slot, method: string) {
