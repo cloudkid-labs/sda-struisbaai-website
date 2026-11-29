@@ -174,6 +174,42 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   assert.doesNotMatch(await (await f.call('GET', '/sitemap.xml')).text(), /gallery\/youth-sabbath/);
 });
 
+test('deleting a published gallery removes its record, photos, page, list and sitemap entry', async () => {
+  const f = await fixture();
+  const created = await record(await f.admin('PUT', { rev: 0, draft: f.draft }));
+  const uploaded = await record(await f.admin('POST', jpeg(1)));
+  const draft = { ...uploaded.draft, photos: uploaded.draft.photos.map(photo => ({
+    ...photo, alt: { af: 'Sing saam', en: 'Singing together' },
+  })) };
+  const saved = await record(await f.admin('PUT', { rev: uploaded.rev, draft }));
+  const published = await record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
+  const id = published.draft.photos[0].id;
+  const photo = '/media/gallery/' + slug + '/' + id + '/full.webp';
+  assert.equal((await f.call('GET', photo)).status, 200);
+  await Promise.all(f.pending);
+  assert.match(await (await f.call('GET', '/sitemap.xml')).text(), /gallery\/youth-sabbath/);
+
+  const stale = await f.admin('PATCH', { rev: published.rev - 1, action: 'delete' });
+  assert.equal(stale.status, 409, 'a stale rev never deletes');
+  assert.equal((await stale.json()).outcome, 'conflict');
+
+  assert.equal((await f.admin('PATCH', { rev: published.rev, action: 'delete' })).status, 200);
+  assert.equal((await f.admin('GET')).status, 404);
+  assert.equal(f.bucket.bytes('galleries/records/' + slug + '.json'), undefined);
+  assert.deepEqual(f.bucket.keys().filter(key => key.startsWith('galleries/photos/')), []);
+  assert.equal((await f.call('GET', '/gallery/' + slug + '/')).status, 404);
+  assert.doesNotMatch(await (await f.call('GET', '/gallery/')).text(), /youth-sabbath/);
+  assert.doesNotMatch(await (await f.call('GET', '/sitemap.xml')).text(), /gallery\/youth-sabbath/);
+  assert.equal((await f.call('GET', photo)).status, 404, 'the cached photo is no longer served');
+  const entry = (await (await f.admin('GET', undefined, '/api/cms/audit?limit=25')).json()).items
+    .find(item => item.action === 'gallery.delete');
+  assert.equal(entry.target, '/gallery/' + slug + '/');
+  assert.equal(entry.by, editor);
+
+  assert.equal((await f.admin('PATCH', { rev: 0, action: 'delete' })).status, 404, 'nothing left to delete');
+  assert.equal((await record(await f.admin('PUT', { rev: 0, draft: f.draft }))).rev, created.rev, 'the slug is free again');
+});
+
 test('an R2 failure serves the built page or 503, never a 500', async () => {
   const f = await fixture();
   f.env.CMS = {

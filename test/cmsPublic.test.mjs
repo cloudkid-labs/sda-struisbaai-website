@@ -17,7 +17,7 @@ import { UI_CONFIG } from '../src/data/uiConfig.ts';
 const { buildHomePayload } = await import('../src/lib/cms/payload.ts');
 const { renderWeekSection, renderEventsSection, renderAboutSection, renderGallerySection, renderPageRoot } = await import('../src/worker/cmsRender.tsx');
 const { rebuildEventPages } = await import('../src/worker/cmsStore.ts');
-const { rewriteHome, serveHome, serveCmsPage, findElement } = await import('../src/worker/cmsPublic.ts');
+const { rewriteHome, serveHome, serveCmsPage, serveSitemap, findElement } = await import('../src/worker/cmsPublic.ts');
 
 const RENDER = {
   week: renderWeekSection,
@@ -203,6 +203,23 @@ describe('the homepage', () => {
     )).text();
     assert.deepEqual(payloadIn(empty).galleries, []);
     assert.match(empty, /<section id="galery" hidden=""/, 'no heading or link for an empty list');
+  });
+
+  test('a deleted gallery leaves the homepage and the sitemap', async () => {
+    const summary = { title: { af: 'Jeugsabbat', en: 'Youth Sabbath' }, date: '2026-11-28', cover: 'a'.repeat(64) };
+    const CMS = await bucketWithGallery('jeugsabbat', summary);
+    const map = { async fetch() {
+      return new Response('<?xml version="1.0"?><urlset><url><loc>https://sdastruisbaai.co.za/</loc></url></urlset>',
+        { headers: { 'Content-Type': 'application/xml' } });
+    } };
+    const sitemap = async () => (await serveSitemap(new Request('https://x/sitemap.xml'), { ASSETS: map, CMS })).text();
+    assert.match(await sitemap(), /<loc>https:\/\/sdastruisbaai\.co\.za\/gallery\/jeugsabbat\/<\/loc>/);
+
+    await CMS.delete('galleries/records/jeugsabbat.json');
+    const home = await (await serveHome(new Request('https://x/'), { ASSETS: assets, CMS }, RENDER, new Date('2026-11-29T08:00:00Z'))).text();
+    assert.deepEqual(payloadIn(home).galleries, []);
+    assert.match(home, /<section id="galery" hidden=""/, 'no card is left behind');
+    assert.doesNotMatch(await sitemap(), /gallery\/jeugsabbat\//);
   });
 
   test('the homepage carousel carries the newest 8 published galleries', async () => {
