@@ -36,7 +36,9 @@ import { destinationsInUse, profileRoute, settingsRoute, type SettingsEnv } from
  * and only to a signed-in board member.
  */
 
-export type CmsEnv = AuthEnv & CmsStoreEnv & MediaEnv & SettingsEnv;
+import { handleGalleries, serveDraftGalleryPhoto, type GalleryEnv } from './gallery';
+
+export type CmsEnv = AuthEnv & CmsStoreEnv & MediaEnv & SettingsEnv & GalleryEnv;
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -59,18 +61,18 @@ async function gate(request: Request, env: CmsEnv): Promise<Gate> {
 }
 
 /** Same-origin JSON only — a cross-site form cannot reach a write. */
-async function readBody(request: Request): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; response: Response }> {
+async function readBody(request: Request, maxBytes = MAX_BODY_BYTES): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; response: Response }> {
   const origin = request.headers.get('origin') ?? '';
   const type = request.headers.get('content-type') ?? '';
   if (origin !== new URL(request.url).origin || !type.includes('application/json')) {
     return { ok: false, response: json({ ok: false, outcome: 'invalid', errors: ['origin'] }, 403) };
   }
-  if (Number(request.headers.get('content-length') ?? '0') > MAX_BODY_BYTES) {
+  if (Number(request.headers.get('content-length') ?? '0') > maxBytes) {
     return { ok: false, response: json({ ok: false, outcome: 'invalid', errors: ['body'] }, 413) };
   }
   try {
     const raw = await request.arrayBuffer();
-    if (raw.byteLength > MAX_BODY_BYTES) return { ok: false, response: json({ ok: false, outcome: 'invalid', errors: ['body'] }, 413) };
+    if (raw.byteLength > maxBytes) return { ok: false, response: json({ ok: false, outcome: 'invalid', errors: ['body'] }, 413) };
     const parsed = JSON.parse(new TextDecoder().decode(raw));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
     return { ok: true, body: parsed as Record<string, unknown> };
@@ -295,6 +297,10 @@ export async function handleCms(request: Request, env: CmsEnv): Promise<Response
   if (!g.ok) return g.response;
   const { pathname } = new URL(request.url);
   switch (pathname) {
+    case '/api/cms/galleries':
+      return handleGalleries(request, env, g.bucket, g.email, current => readBody(current, 2 * 1024 * 1024));
+    case '/api/cms/gallery-photo':
+      return serveDraftGalleryPhoto(request, g.bucket);
     case '/api/cms/events':
       return eventsRoute(request, env, g);
     case '/api/cms/heads':

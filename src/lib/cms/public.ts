@@ -10,6 +10,7 @@ import type {
 } from './types';
 import { isExpired } from './time';
 import { FEATURE_FLAGS } from '../../data/featureFlags';
+import type { GallerySummary } from '../gallery';
 
 /**
  * The only way CMS content reaches a visitor. Drafts and hidden heads are
@@ -47,6 +48,7 @@ export function homePayload(
   asOf: string,
   build: HomePayload['build'],
   eventPages: PublicEventPage[] = [],
+  galleries: GallerySummary[] = [],
 ): HomePayload {
   return {
     asOf,
@@ -54,6 +56,7 @@ export function homePayload(
     events: FEATURE_FLAGS.weekEvents ? publicEvents(events, asOf) : [],
     heads: FEATURE_FLAGS.departmentHeads ? publicHeads(heads) : [],
     eventPages,
+    galleries,
   };
 }
 

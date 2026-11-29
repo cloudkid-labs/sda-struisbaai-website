@@ -5,6 +5,9 @@ import { johannesburgDate } from '../lib/cms/time';
 import { FEATURE_FLAGS } from '../data/featureFlags';
 import { HOME_PAYLOAD_ID, PAGE_PAYLOAD_ID } from '../lib/cms/ids';
 import type { ChurchEvent, DepartmentHead, HomePayload, Page, PublicEventPage, PublicPage } from '../lib/cms/types';
+import type { GallerySummary } from '../lib/gallery';
+import { GALLERY_SECTION_ENABLED } from '../data/gallerySection';
+import { publicGalleryList } from './gallery';
 import { liveSlugs, readEventPages, readEvents, readHeads, readPageLive, type CmsStoreEnv } from './cmsStore';
 
 /**
@@ -30,6 +33,7 @@ export type Renderers = {
   week: (p: HomePayload) => string;
   events: (p: HomePayload) => string;
   about: (p: HomePayload) => string;
+  gallery: (p: HomePayload) => string;
   page: (p: PublicPage) => string;
 };
 
@@ -68,9 +72,14 @@ function payloadRange(html: string, id: string): { open: [number, number]; body:
  */
 export function rewriteHome(
   html: string,
-  live: { events: ChurchEvent[]; heads: DepartmentHead[]; eventPages?: PublicEventPage[] },
+  live: {
+    events: ChurchEvent[];
+    heads: DepartmentHead[];
+    eventPages?: PublicEventPage[];
+    galleries?: GallerySummary[];
+  },
   asOf: string,
-  render: Pick<Renderers, 'week' | 'events' | 'about'>,
+  render: Pick<Renderers, 'week' | 'events' | 'about' | 'gallery'>,
 ): string | null {
   const script = payloadRange(html, HOME_PAYLOAD_ID);
   if (!script) return null;
@@ -80,16 +89,21 @@ export function rewriteHome(
   } catch {
     return null;
   }
-  const payload = homePayload(live.events, live.heads, asOf, built.build, live.eventPages ?? []);
 
   const week = findElement(html, /<section id="week"/, 'section');
   const events = findElement(html, /<section id="geleenthede"/, 'section');
   const about = findElement(html, /<section id="oor"/, 'section');
-  // Visibility config may remove any of these sections from the built page.
+  const gallery = findElement(html, /<section id="galery"/, 'section');
+  // Visibility config may remove any of these sections from the built page. A
+  // missing gallery marker also means the section is switched off, so no
+  // gallery card may reach the payload either.
+  const galleries = gallery ? live.galleries ?? [] : [];
+  const payload = homePayload(live.events, live.heads, asOf, built.build, live.eventPages ?? [], galleries);
   const edits: [[number, number], string][] = [[script.body, scriptJson(payload)]];
   if (week) edits.push([week, render.week(payload)]);
   if (events) edits.push([events, render.events(payload)]);
   if (about) edits.push([about, render.about(payload)]);
+  if (gallery) edits.push([gallery, render.gallery(payload)]);
   edits.sort((a, b) => b[0][0] - a[0][0]);
   let out = html;
   for (const [range, content] of edits) out = replaceRange(out, range, content);
@@ -160,7 +174,7 @@ export type PublicEnv = CmsStoreEnv & { ASSETS: Fetcher };
 export async function serveHome(
   request: Request,
   env: PublicEnv,
-  render: Pick<Renderers, 'week' | 'events' | 'about'>,
+  render: Pick<Renderers, 'week' | 'events' | 'about' | 'gallery'>,
   now = new Date(),
 ): Promise<Response> {
   const asset = await env.ASSETS.fetch(env.CMS ? unconditional(request, '/') : request);
@@ -172,13 +186,22 @@ export async function serveHome(
     const headsPromise = FEATURE_FLAGS.departmentHeads
       ? readHeads(env.CMS)
       : Promise.resolve({ doc: { rev: 0, items: [] as DepartmentHead[] }, etag: null });
-    const [{ doc: events }, { doc: heads }, eventPages] = await Promise.all([
+    const galleriesPromise = GALLERY_SECTION_ENABLED
+      ? publicGalleryList(env.CMS)
+      : Promise.resolve([] as GallerySummary[]);
+    const [{ doc: events }, { doc: heads }, eventPages, galleries] = await Promise.all([
       eventsPromise,
       headsPromise,
       readEventPages(env.CMS),
+      galleriesPromise,
     ]);
     const html = await asset.clone().text();
-    const out = rewriteHome(html, { events: events.items, heads: heads.items, eventPages }, johannesburgDate(now), render);
+    const out = rewriteHome(
+      html,
+      { events: events.items, heads: heads.items, eventPages, galleries },
+      johannesburgDate(now),
+      render,
+    );
     if (out === null) {
       console.error('cms: homepage markers missing — serving the build');
       return asset;

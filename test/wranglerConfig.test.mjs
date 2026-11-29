@@ -15,20 +15,22 @@ describe('Struisbaai deployment isolation', () => {
     assert.equal(config.name, 'struisbaai-sda-website');
     assert.deepEqual(config.routes, [{ pattern: 'sdastruisbaai.co.za', custom_domain: true }]);
     assert.ok(!('send_email' in config));
-    assert.ok(!('r2_buckets' in config));
+    assert.deepEqual(config.r2_buckets, [{ binding: 'CMS', bucket_name: 'struisbaai-cms' }]);
+    assert.deepEqual(config.images, { binding: 'IMAGES' });
     assert.deepEqual(config.secrets.required, ['BREVO_API_KEY', 'CONTACT_EMAIL_TO', 'CONTACT_EMAIL_FROM']);
     assert.equal(config.vars.BOARD_MAIL, 'off');
   });
 
-  test('devtest uses Struisbaai hostname and no mail or R2 bindings', () => {
+  test('devtest uses a dedicated Struisbaai CMS bucket and no mail binding', () => {
     const devtest = config.env.devtest;
     assert.equal(devtest.name, 'struisbaai-sda-website-devtest');
     assert.ok(devtest.routes.some((r) => r.pattern === 'struisbaai-sda.cloudkid.link' && r.custom_domain));
     assert.ok(!('send_email' in devtest));
-    assert.ok(!('r2_buckets' in devtest));
+    assert.deepEqual(devtest.r2_buckets, [{ binding: 'CMS', bucket_name: 'struisbaai-cms-devtest' }]);
+    assert.deepEqual(devtest.images, { binding: 'IMAGES' });
     assert.deepEqual(devtest.secrets.required, ['BREVO_API_KEY', 'CONTACT_EMAIL_TO', 'CONTACT_EMAIL_FROM']);
     assert.equal(devtest.vars.BOARD_MAIL, 'off');
-    assert.equal(devtest.vars.BOARD_ALLOWED_EMAILS, '');
+    assert.ok(!('BOARD_ALLOWED_EMAILS' in devtest.vars));
   });
 
   test('the Worker owns every path and leaves fallback headshots on static assets', () => {

@@ -5,12 +5,16 @@ import { Logo } from './Logo';
 import { LanguageToggle } from './LanguageToggle';
 import { withBase } from '../../lib/base';
 import { FEATURE_FLAGS } from '../../data/featureFlags';
+import { GALLERY_SECTION_ENABLED } from '../../data/gallerySection';
 import { UI_CONFIG } from '../../data/uiConfig';
 import { isVisible } from '@cloudkid-labs/sda-church-site-core';
 
-type NavKey = 'navAbout' | 'navBeliefs' | 'navMinistries' | 'navEvents' | 'navVisit' | 'navConnect' | 'navResources';
+type NavKey = 'navAbout' | 'navBeliefs' | 'navMinistries' | 'navEvents' | 'navVisit' | 'navConnect' | 'navResources' | 'navGallery';
 
 const navLinks: { key: NavKey; href: string; visibility: string }[] = [
+  ...(import.meta.env.PUBLIC_GALLERY_ENABLED === 'true' && GALLERY_SECTION_ENABLED ? [
+    { key: 'navGallery' as const, href: withBase('/gallery/'), visibility: 'navigation.gallery' },
+  ] : []),
   ...(FEATURE_FLAGS.departmentHeads ? [{ key: 'navAbout' as const, href: '#oor', visibility: 'home.department-heads' }] : []),
   { key: 'navBeliefs', href: '#glo', visibility: 'home.beliefs' },
   { key: 'navMinistries', href: '#week', visibility: 'home.this-week' },

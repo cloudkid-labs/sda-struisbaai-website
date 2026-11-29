@@ -44,7 +44,7 @@ export function Home({ latestVideo = null }: { latestVideo?: LatestVideo | null 
           ))}
           {isVisible(UI_CONFIG, 'home.beliefs') && <BeliefsSummary />}
           {isVisible(UI_CONFIG, 'home.get-involved') && <GetInvolved />}
-          {isVisible(UI_CONFIG, 'home.resources') && <Resources />}
+          {isVisible(UI_CONFIG, 'home.resources') && <Resources galleries={cms.galleries} />}
           {isVisible(UI_CONFIG, 'home.first-visit') && <FirstVisit />}
           {isVisible(UI_CONFIG, 'home.visit-map') && <VisitMap />}
         </main>

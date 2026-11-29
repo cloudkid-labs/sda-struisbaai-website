@@ -25,6 +25,7 @@ export type MembersCopy = {
   sectionEvents: string;
   sectionHeads: string;
   sectionPages: string;
+  sectionGalleries: string;
   notConfigured: string;
   loadError: string;
   noAccessTitle: string;
@@ -61,6 +62,7 @@ export const membersCopy: Record<Lang, MembersCopy> = {
     sectionEvents: 'Hierdie week',
     sectionHeads: 'Departementshoofde',
     sectionPages: 'Bladsye',
+    sectionGalleries: 'Fotogalerye',
     notConfigured: 'Aanmelding is nog nie op hierdie weergawe van die webwerf opgestel nie.',
     loadError: 'Kon nie laai nie. Herlaai die bladsy en probeer weer.',
     noAccessTitle: 'Geen toegang · Tygerberg SDA Kerk',
@@ -96,6 +98,7 @@ export const membersCopy: Record<Lang, MembersCopy> = {
     sectionEvents: 'This week',
     sectionHeads: 'Department heads',
     sectionPages: 'Pages',
+    sectionGalleries: 'Photo galleries',
     notConfigured: 'Sign-in is not set up on this deployment of the site yet.',
     loadError: 'Could not load. Reload the page and try again.',
     noAccessTitle: 'No access · Tygerberg SDA Church',

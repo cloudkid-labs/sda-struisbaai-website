@@ -38,6 +38,7 @@ export type HomeCopy = {
   navBeliefs: string;
   navMinistries: string;
   navEvents: string;
+  navGallery: string;
   eventsHeading: string;
   eventsSub: string;
   eventsEmpty: string;
@@ -129,6 +130,7 @@ export const homeCopy: Record<Lang, HomeCopy> = {
     navBeliefs: 'Wat Ons Glo',
     navMinistries: 'Hierdie Week',
     navEvents: 'Geleenthede',
+    navGallery: 'Galery',
     eventsHeading: 'Geleenthede',
     eventsSub: 'Kampe, konferensies en spesiale dae — besonderhede op elke bladsy.',
     eventsEmpty: 'Daar is tans geen komende geleenthede nie. Kyk binnekort weer.',
@@ -249,6 +251,7 @@ export const homeCopy: Record<Lang, HomeCopy> = {
     navBeliefs: 'Beliefs',
     navMinistries: 'This Week',
     navEvents: 'Events',
+    navGallery: 'Gallery',
     eventsHeading: 'Events',
     eventsSub: 'Camps, conferences and special days — details on each page.',
     eventsEmpty: 'There are no upcoming events right now. Check back soon.',
