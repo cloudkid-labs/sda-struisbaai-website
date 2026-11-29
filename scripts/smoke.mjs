@@ -502,7 +502,7 @@ try {
     else pass('robots.txt', 'Disallow: /, no sitemap');
   } else {
     if (blanketDisallow) fail('robots.txt', 'production disallows crawling');
-    else if (!/^Sitemap: https:\/\/sdatygerberg\.co\.za\/sitemap\.xml\r?$/m.test(robotsTxt)) fail('robots.txt', 'production names no sitemap');
+    else if (!robotsTxt.split(/\r?\n/).includes(`Sitemap: https://${expectedCanonicalHost}/sitemap.xml`)) fail('robots.txt', 'production names no sitemap');
     else pass('robots.txt', 'allows crawling, advertises the sitemap');
   }
 
@@ -515,7 +515,7 @@ try {
   } else {
     const xml = await sitemap.text();
     if (!sitemap.ok) fail('sitemap.xml', `HTTP ${sitemap.status} on production`);
-    else if (!/<loc>https:\/\/sdatygerberg\.co\.za\//.test(xml)) fail('sitemap.xml', 'no production <loc> entries');
+    else if (!xml.includes(`<loc>https://${expectedCanonicalHost}/`)) fail('sitemap.xml', 'no production <loc> entries');
     else pass('sitemap.xml', 'served with production URLs');
   }
 
