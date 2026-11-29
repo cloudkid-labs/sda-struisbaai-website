@@ -49,6 +49,15 @@ async function galleryObjects(bucket: R2Bucket) {
 
 const slugOf = (object: R2Object) => object.key.slice(RECORD_PREFIX.length, -'.json'.length);
 
+async function deletePhotos(bucket: R2Bucket, slug: string) {
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: 'galleries/photos/' + slug + '/', cursor });
+    await Promise.all(page.objects.map(object => bucket.delete(object.key)));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
 export async function publicGalleryList(bucket?: R2Bucket): Promise<GallerySummary[]> {
   if (!bucket) return [];
   return (await galleryObjects(bucket))
@@ -208,6 +217,14 @@ export async function handleGalleries(
   if (!input.ok) return input.response;
   const rev = current?.record.rev ?? 0;
   if (input.body.rev !== rev) return json({ ok: false, outcome: 'conflict' }, 409);
+  if (request.method === 'PATCH' && input.body.action === 'delete') {
+    if (!current) return json({ ok: false, outcome: 'not-found' }, 404);
+    // Record first: a failed cleanup leaves unreachable photos, never a gallery whose pictures are gone.
+    await bucket.delete(recordKey(slug));
+    await deletePhotos(bucket, slug).catch(error => console.error('gallery: photo cleanup failed', error));
+    await audit(bucket, { by, action: 'gallery.delete', target: `/gallery/${slug}/` });
+    return json({ ok: true });
+  }
   let next: GalleryRecord;
   if (request.method === 'PUT') {
     const draft = parseDraft(input.body.draft as Record<string, unknown> ?? {}, current?.record.draft);

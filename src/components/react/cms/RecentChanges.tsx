@@ -14,7 +14,7 @@ type Entry = MergeableEntry;
 /** Events and heads are named by the action; pages, galleries and photos by the target. */
 const SHOWS_TARGET = new Set([
   'page.create', 'page.save', 'page.publish', 'page.unpublish', 'media.upload',
-  'gallery.create', 'gallery.save', 'gallery.publish', 'gallery.unpublish',
+  'gallery.create', 'gallery.save', 'gallery.publish', 'gallery.unpublish', 'gallery.delete',
 ]);
 
 function list(words: string[], and: string): string {

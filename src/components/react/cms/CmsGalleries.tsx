@@ -4,7 +4,7 @@ import { withBase } from '../../../lib/base';
 import { johannesburgDate } from '../../../lib/cms/time';
 import { emptyGalleryText, galleryPublishable, type GalleryDraft, type GalleryRecord, type GalleryText } from '../../../lib/gallery';
 import { isValidSlug } from '../../../lib/cms/validate';
-import { buttonAdd, buttonPrimary, buttonSecondary, cardClass } from './ui';
+import { buttonAdd, buttonDanger, buttonPrimary, buttonSecondary, cardClass } from './ui';
 
 const labels = {
   af: {
@@ -16,6 +16,8 @@ const labels = {
     alt: 'Alternatiewe teks', caption: 'Onderskrif', cover: 'Voorbladfoto', photo: 'Foto',
     up: 'Skuif op', down: 'Skuif af', remove: 'Verwyder uit galery', retry: 'Probeer weer',
     save: 'Stoor konsep', publish: 'Publiseer', unpublish: 'Ontpubliseer', view: 'Besoek openbare galery',
+    delete: 'Verwyder galery', deleteConfirm: 'Tik die kort URL-naam om te verwyder:',
+    cancel: 'Kanselleer', deleted: 'Galery verwyder.',
     saved: 'Konsep gestoor.', live: 'Gepubliseer.', hidden: 'Galery ontpubliseer.',
     working: 'Besig…', ready: 'Gereed', pending: 'Wag', draft: 'Konsep',
     failed: 'Die versoek het misluk. Probeer weer.',
@@ -36,6 +38,8 @@ const labels = {
     alt: 'Alt text', caption: 'Caption', cover: 'Cover photo', photo: 'Photo',
     up: 'Move up', down: 'Move down', remove: 'Remove from gallery', retry: 'Retry',
     save: 'Save draft', publish: 'Publish', unpublish: 'Unpublish', view: 'Visit public gallery',
+    delete: 'Delete gallery', deleteConfirm: 'Type the slug to confirm:',
+    cancel: 'Cancel', deleted: 'Gallery deleted.',
     saved: 'Draft saved.', live: 'Published.', hidden: 'Gallery unpublished.',
     working: 'Working…', ready: 'Ready', pending: 'Queued', draft: 'Draft',
     failed: 'The request failed. Try again.',
@@ -97,6 +101,8 @@ export function CmsGalleries() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const [typed, setTyped] = useState('');
 
   function translate(key: string) {
     return Object.hasOwn(copy, key) ? copy[key as keyof typeof copy] : copy.failed;
@@ -113,6 +119,8 @@ export function CmsGalleries() {
     setRecord(next);
     setDraft(next?.draft ?? newDraft());
     setSlug(next?.slug ?? '');
+    setConfirming(false);
+    setTyped('');
     setOpen(true);
   }
 
@@ -149,6 +157,24 @@ export function CmsGalleries() {
       if (action === 'publish') load(gallery);
       else setRecord(gallery);
       setNotice(action === 'publish' ? 'live' : 'hidden');
+    });
+  }
+
+  function removeGallery() {
+    return run(async () => {
+      if (!record) return;
+      await call(endpoint(record.slug), {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rev: record.rev, action: 'delete' }),
+      });
+      setSlugs(items => items?.filter(item => item !== record.slug) ?? []);
+      setRecord(null);
+      setSelected('');
+      setOpen(false);
+      setUploads([]);
+      setConfirming(false);
+      setTyped('');
+      setNotice('deleted');
     });
   }
 
@@ -310,6 +336,18 @@ export function CmsGalleries() {
                   <a className="font-bold underline" href={withBase('/gallery/' + slug + '/')}>{copy.view}</a>
                 </>
               )}
+              {record && (confirming ? (
+                <span className="flex flex-wrap items-end gap-2">
+                  <label className="grid gap-1">{copy.deleteConfirm}
+                    <input className={inputClass} value={typed} autoComplete="off"
+                      onChange={event => setTyped(event.target.value)} />
+                  </label>
+                  <button type="button" className={buttonDanger} disabled={typed !== slug} onClick={() => void removeGallery()}>{copy.delete}</button>
+                  <button type="button" className={buttonSecondary} onClick={() => { setConfirming(false); setTyped(''); }}>{copy.cancel}</button>
+                </span>
+              ) : (
+                <button type="button" className={buttonDanger} onClick={() => { setTyped(''); setConfirming(true); }}>{copy.delete}</button>
+              ))}
             </div>
           </div>
         )}
