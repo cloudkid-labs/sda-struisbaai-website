@@ -1,6 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "struisbaai-sda-website",
+  "workers_dev": false,
+  "preview_urls": false,
   "routes": [{ "pattern": "sdastruisbaai.co.za", "custom_domain": true }],
   "main": "src/worker/index.ts",
   "images": { "binding": "IMAGES" },
@@ -28,6 +30,7 @@
     }
   },
   "vars": {
+    "GALLERY_WRITES_PAUSED": "on",
     "LIVE_CHECK_CRON": "* 9-12 * * 6",
     "LIVE_CHECK_TZ": "Africa/Johannesburg",
     // Bare hostname: the siteverify response carries no scheme or trailing slash.

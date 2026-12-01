@@ -38,7 +38,7 @@ import { destinationsInUse, profileRoute, settingsRoute, type SettingsEnv } from
 
 import { handleGalleries, serveDraftGalleryPhoto, type GalleryEnv } from './gallery';
 
-export type CmsEnv = AuthEnv & CmsStoreEnv & MediaEnv & SettingsEnv & GalleryEnv;
+export type CmsEnv = AuthEnv & CmsStoreEnv & MediaEnv & SettingsEnv & GalleryEnv & { GALLERY_WRITES_PAUSED?: string };
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -298,6 +298,9 @@ export async function handleCms(request: Request, env: CmsEnv): Promise<Response
   const { pathname } = new URL(request.url);
   switch (pathname) {
     case '/api/cms/galleries':
+      if (env.GALLERY_WRITES_PAUSED === 'on' && ['PUT', 'PATCH', 'POST'].includes(request.method)) {
+        return json({ ok: false, outcome: 'paused' }, 503);
+      }
       return handleGalleries(request, env, g.bucket, g.email, current => readBody(current, 2 * 1024 * 1024));
     case '/api/cms/gallery-photo':
       return serveDraftGalleryPhoto(request, g.bucket);

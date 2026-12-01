@@ -11,6 +11,8 @@ permissions:
   packages: read
 
 concurrency:
+  # Existing running or queued deploys may still deploy an older main revision;
+  # operators must drain them before relying on the gallery write pause.
   group: struisbaai-production-deploy
   cancel-in-progress: false
 
