@@ -119,16 +119,20 @@ function canSeeSent(env: InboxEnv, sessionEmail: string, item: SentItem): boolea
   return allowedFrom(env, sessionEmail).includes((item.from ?? '').trim().toLowerCase());
 }
 
+const optionalText = (value: unknown) => value == null || typeof value === 'string';
+
 function websiteThread(item: Submission | null): item is Submission {
   return Boolean(item && isWebsiteThread(item) &&
-    (item.replyFrom == null || typeof item.replyFrom === 'string') &&
-    (item.email == null || typeof item.email === 'string') &&
+    typeof item.name === 'string' && typeof item.message === 'string' && typeof item.submittedAt === 'string' &&
+    optionalText(item.replyFrom) && optionalText(item.email) && optionalText(item.phone) && optionalText(item.subject) &&
     (item.replies == null || (Array.isArray(item.replies) && item.replies.every((r) =>
-      r && typeof r.at === 'string' && (r.messageId == null || typeof r.messageId === 'string')))));
+      r && typeof r.by === 'string' && typeof r.at === 'string' && optionalText(r.body) && optionalText(r.messageId)))));
 }
 
 function validSent(item: SentItem | null): item is SentItem {
   return Boolean(item && typeof item.from === 'string' &&
+    typeof item.subject === 'string' && typeof item.body === 'string' && typeof item.at === 'string' &&
+    optionalText(item.threadId) &&
     Array.isArray(item.to) && item.to.every((address) => typeof address === 'string'));
 }
 
@@ -197,7 +201,7 @@ async function resolveMail(bucket: R2Bucket, env: InboxEnv, email: string, id: s
     if (prefix === 'submissions/') {
       const thread = item as Submission;
       if (!websiteThread(thread) || !canSeeThread(env, email, thread)) return missingMail();
-      match = { ...base, prefix, item: thread };
+      match = { ...base, prefix, item: { ...thread, replies: thread.replies ?? [] } };
     } else {
       const sent = item as SentItem;
       if (!validSent(sent) || !canSeeSent(env, email, sent)) return missingMail();
@@ -238,7 +242,7 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
       if (!websiteThread(s) || s.id !== mailId(key) || trashedOnly !== Boolean(s.trashedAt)) continue;
       if (!canSeeThread(env, session.email, s)) continue;
       const { message: _omitted, ...summary } = s;
-      items.push(summary);
+      items.push({ ...summary, replies: s.replies ?? [] });
       if (items.length === MAX_LIST) break;
     } catch {
       // A stray object is skipped, never fatal — the log says which key.
@@ -476,13 +480,14 @@ export async function handleInboxReply(request: Request, env: InboxEnv): Promise
   }
 
   const sentReply: SubmissionReply = { by: session.email, at: new Date().toISOString(), body: text, ...(messageId ? { messageId } : {}) };
-  // The mail is out; the thread must show it even if an answer landed meanwhile.
+  // Delivery succeeded. Neither filing attempt may turn it into a send failure.
   const kept = await updateThread(env.SUBMISSIONS, key, (t) => {
+    if (!websiteThread(t) || t.id !== item.id) return false;
     t.replies = [...(t.replies ?? []), sentReply];
     return true;
-  });
+  }).catch(() => null);
   if (!kept) console.error(`inbox: reply sent but not filed key=${key}`);
-  await storeSent(env, {
+  const sentFiled = await storeSent(env, {
     by: session.email,
     from,
     to: [item.email],
@@ -492,6 +497,7 @@ export async function handleInboxReply(request: Request, env: InboxEnv): Promise
     threadId: item.id,
   });
   console.log(`inbox: reply sent by=${session.email}`);
+  if (!kept || !sentFiled) return json({ ok: true, outcome: 'sent-not-filed', threadFiled: Boolean(kept), sentFiled }, 200);
   return json({ ok: true, outcome: 'sent' }, 200);
 }
 

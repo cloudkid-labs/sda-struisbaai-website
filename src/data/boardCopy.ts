@@ -95,6 +95,9 @@ export type BoardCopy = {
   submitting: string;
   successHeading: string;
   successBody: string;
+  sentNotInThread: string;
+  sentNotInSent: string;
+  sentNotInEither: string;
   sendAnother: string;
   errValidation: string;
   errUnauthorised: string;
@@ -191,6 +194,9 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     submitting: 'Stuur …',
     successHeading: 'E-pos gestuur',
     successBody: 'Die boodskap is namens die kerk gestuur.',
+    sentNotInThread: 'Jou antwoord is gestuur, maar kon nie by die gesprek gevoeg word nie. Moenie dit weer stuur nie.',
+    sentNotInSent: 'Jou boodskap is gestuur, maar geen afskrif is onder Gestuur gestoor nie. Moenie dit weer stuur nie.',
+    sentNotInEither: 'Jou antwoord is gestuur, maar is nie by die gesprek of onder Gestuur gestoor nie. Moenie dit weer stuur nie.',
     sendAnother: 'Skryf nog een',
     errValidation: 'Kontroleer die gemerkte velde en probeer weer.',
     errUnauthorised: 'Jy is nie op die kerkraadlys nie. Teken in met ’n ander rekening.',
@@ -285,6 +291,9 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     submitting: 'Sending …',
     successHeading: 'Email sent',
     successBody: 'The message was sent on behalf of the church.',
+    sentNotInThread: 'Your reply was sent, but it could not be added to the conversation. Do not send it again.',
+    sentNotInSent: 'Your message was sent, but a copy could not be saved in Sent. Do not send it again.',
+    sentNotInEither: 'Your reply was sent, but it was not saved in the conversation or in Sent. Do not send it again.',
     sendAnother: 'Write another',
     errValidation: 'Check the highlighted fields and try again.',
     errUnauthorised: 'You are not on the board list. Sign in with a different account.',

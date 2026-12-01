@@ -31,32 +31,34 @@ export type SentItem = {
 
 /**
  * Files one outbound mail under `sent/`. Best-effort like every other R2
- * write here: a failed put is logged, never fatal — the mail already went.
+ * write here: returns whether the copy was filed, never whether the mail went.
  */
 export async function storeSent(
   env: MailSendEnv,
   item: Omit<SentItem, 'id' | 'at'>,
-): Promise<void> {
-  if (!env.SUBMISSIONS) return;
-  const at = new Date().toISOString();
-  const [date] = at.split('T');
-  const rand = [...crypto.getRandomValues(new Uint8Array(6))]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  const id = `${Date.now().toString(36)}${rand}`;
+): Promise<boolean> {
+  if (!env.SUBMISSIONS) return false;
   try {
+    const at = new Date().toISOString();
+    const [date] = at.split('T');
+    const rand = [...crypto.getRandomValues(new Uint8Array(6))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const id = `${Date.now().toString(36)}${rand}`;
     const stored = await env.SUBMISSIONS.put(
       `sent/${date.replaceAll('-', '/')}/${at}-${id}.json`,
       JSON.stringify({ ...item, id, at }),
       { onlyIf: { etagDoesNotMatch: '*' } },
     );
     if (stored === null) console.error('mailsend: sent key already exists');
+    return stored !== null;
   } catch {
     console.error('mailsend: sent store FAILED');
+    return false;
   }
 }
 
-export type MailSendOutcome = 'sent' | 'invalid' | 'unauthorised' | 'not-allowed' | 'not-configured' | 'send-error';
+export type MailSendOutcome = 'sent' | 'sent-not-filed' | 'invalid' | 'unauthorised' | 'not-allowed' | 'not-configured' | 'send-error';
 
 /** Deliberately loose, same as contact.ts — replying proves deliverability. */
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -245,8 +247,7 @@ export async function handleMailSend(request: Request, env: MailSendEnv): Promis
     console.log(`mailsend: outcome=send-error from=${from} by=${session.email}`);
     return json({ ok: false, outcome: 'send-error' }, 502);
   }
-  // The Sent-box record. Best-effort: the mail went, so a failed put only logs.
-  await storeSent(env, {
+  const sentFiled = await storeSent(env, {
     by: session.email,
     from,
     to: cleanTo,
@@ -256,5 +257,5 @@ export async function handleMailSend(request: Request, env: MailSendEnv): Promis
     threadId: null,
   });
   console.log(`mailsend: outcome=sent from=${from} by=${session.email}`);
-  return json({ ok: true, outcome: 'sent' }, 200);
+  return json({ ok: true, outcome: env.SUBMISSIONS && !sentFiled ? 'sent-not-filed' : 'sent' }, 200);
 }

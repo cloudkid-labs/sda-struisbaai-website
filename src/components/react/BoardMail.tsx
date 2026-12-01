@@ -8,6 +8,7 @@ type Phase = 'loading' | 'signed-out' | 'ready';
 type View = 'inbox' | 'sent' | 'trash' | 'write';
 type StorageOutcome = 'mail-conflict' | 'mailbox-limit';
 type LoadError = StorageOutcome | 'network' | false;
+type FilingNotice = 'sentNotInThread' | 'sentNotInSent' | 'sentNotInEither';
 type SendOutcome = StorageOutcome | 'invalid' | 'unauthorised' | 'forbidden' | 'not-allowed' | 'not-configured' | 'send-error' | 'trash' | 'network' | 'restore';
 
 function storageOutcome(value: unknown): StorageOutcome | null {
@@ -196,6 +197,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
   const [reply, setReply] = useState('');
   const [replySending, setReplySending] = useState(false);
   const [replyError, setReplyError] = useState<SendOutcome | null>(null);
+  const [replyNotice, setReplyNotice] = useState<{ id: string; copy: FilingNotice } | null>(null);
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [armedId, setArmedId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -206,7 +208,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState<false | 'sent' | 'sent-not-filed'>(false);
   const [error, setError] = useState<SendOutcome | null>(null);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
@@ -502,23 +504,31 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
 
   async function sendReply(e: React.FormEvent) {
     e.preventDefault();
-    if (!openThread) return;
+    if (!openThread || replySending || !reply.trim()) return;
     setReplySending(true);
     setReplyError(null);
+    setReplyNotice(null);
     try {
       const res = await fetch('/api/mail/reply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: openThread.id, body: reply }),
       });
-      const data = (await res.json().catch(() => ({}))) as { outcome?: string };
-      if (res.ok && data.outcome === 'sent') {
-        const at = new Date().toISOString();
-        setOpenThread({ ...openThread, replies: [...openThread.replies, { by: email, at, body: reply }] });
-        setThreads((ts) =>
-          ts.map((x) => (x.id === openThread.id ? { ...x, replies: [...x.replies, { by: email, at, body: reply }] } : x)),
-        );
+      const data = (await res.json().catch(() => ({}))) as { outcome?: string; threadFiled?: boolean; sentFiled?: boolean };
+      if (res.ok && (data.outcome === 'sent' || data.outcome === 'sent-not-filed')) {
         setReply('');
+        const threadFiled = data.outcome === 'sent' || data.threadFiled === true;
+        if (threadFiled) {
+          const entry = { by: email, at: new Date().toISOString(), body: reply };
+          setOpenThread((thread) => thread?.id === openThread.id ? { ...thread, replies: [...thread.replies, entry] } : thread);
+          setThreads((ts) =>
+            ts.map((x) => x.id === openThread.id ? { ...x, replies: [...x.replies, entry] } : x),
+          );
+        }
+        if (data.outcome === 'sent-not-filed') {
+          const copy = threadFiled ? 'sentNotInSent' : data.sentFiled ? 'sentNotInThread' : 'sentNotInEither';
+          setReplyNotice({ id: openThread.id, copy });
+        }
       } else if (data.outcome === 'unauthorised') {
         setReplyError('unauthorised');
         setPhase('signed-out');
@@ -552,8 +562,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
         body: JSON.stringify({ from, to: recipients, subject, body }),
       });
       const data = (await res.json().catch(() => ({}))) as { outcome?: string };
-      if (res.ok && data.outcome === 'sent') {
-        setSent(true);
+      if (res.ok && (data.outcome === 'sent' || data.outcome === 'sent-not-filed')) {
+        setSent(data.outcome);
       } else if (data.outcome === 'unauthorised') {
         setError('unauthorised');
         setPhase('signed-out');
@@ -758,6 +768,11 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                           {openThread.email ? (
                             allowedSenders.includes(openThread.replyAs) ? (
                             <form onSubmit={sendReply} className="grid gap-3">
+                              {replyNotice?.id === openThread.id && (
+                                <p role="status" className="rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
+                                  {t[replyNotice.copy]}
+                                </p>
+                              )}
                               {replyError && (
                                 <p className="rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
                                   {errorText[replyError]}
@@ -768,6 +783,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                                 <textarea
                                   value={reply}
                                   onChange={(e) => setReply(e.target.value)}
+                                  disabled={replySending}
                                   rows={6}
                                   maxLength={10000}
                                   placeholder={t.replyPlaceholder}
@@ -1057,7 +1073,9 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                   {sent ? (
                     <div className="rounded-card-lg border border-subtle bg-cream-card p-6 text-center sm:p-7">
                       <h2 className="mb-2 font-serif text-xl text-ink">{t.successHeading}</h2>
-                      <p className="mb-5 text-[14.5px] text-slate">{t.successBody}</p>
+                      <p role="status" className="mb-5 text-[14.5px] text-slate">
+                        {sent === 'sent-not-filed' ? t.sentNotInSent : t.successBody}
+                      </p>
                       <button
                         type="button"
                         onClick={() => {

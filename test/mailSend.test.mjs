@@ -215,6 +215,17 @@ describe('handleMailSend delivery', () => {
     assert.equal(puts[0].body.threadId, null);
   });
 
+  test('configured Sent storage failure reports a successful send without a filed copy', async () => {
+    const session = await signSession('boss@example.co.za', SECRET);
+    for (const put of [async () => null, async () => { throw new Error('sent write failed'); }]) {
+      mockBrevo();
+      const res = await handleMailSend(post(goodBody(), { cookie: session }), env({ SUBMISSIONS: { put } }));
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { ok: true, outcome: 'sent-not-filed' });
+      assert.equal(brevoCalls.length, 1);
+    }
+  });
+
   test('a fenced sender is 403 outside their address, sent inside it', async () => {
     mockBrevo();
     const fenced = { BOARD_SEND_AS: `boss@example.co.za=${OTHER_FROM}` };

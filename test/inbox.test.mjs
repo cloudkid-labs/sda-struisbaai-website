@@ -1,7 +1,9 @@
 import { strict as assert } from 'node:assert';
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import { handleInboxList, handleInboxMessage, handleInboxReply, handleInboxDelete, handleInboxTrash, handleInboxSent, fileInboundAnswer, stripQuoted } from '../src/worker/inbox.ts';
-import { isUnread, awaitingAnswer } from '../src/lib/mailUnread.ts';import { signSession } from '../src/worker/auth.ts';
+import { isUnread, awaitingAnswer } from '../src/lib/mailUnread.ts';
+import { signSession } from '../src/worker/auth.ts';
+import { boardCopy } from '../src/data/boardCopy.ts';
 
 /*
  * /api/mail/inbox, /message and /reply: session-gated reads and replies over
@@ -190,6 +192,40 @@ describe('handleInboxMessage', () => {
     assert.equal(res.status, 200);
     assert.equal((await res.json()).item.message, 'Hallo');
   });
+
+  test('legacy missing and null replies render as empty arrays in list and detail', async () => {
+    const session = await signSession('boss@example.co.za', SECRET);
+    for (const replies of [undefined, null]) {
+      const { bucket } = r2({ [key]: JSON.stringify(item({ replies })) });
+      const e = env(bucket);
+      const list = await handleInboxList(get('/api/mail/inbox', session), e);
+      assert.deepEqual((await list.json()).items[0].replies, []);
+      const detail = await handleInboxMessage(get('/api/mail/message?id=abc-1', session), e);
+      assert.equal(detail.status, 200);
+      assert.deepEqual((await detail.json()).item.replies, []);
+    }
+  });
+
+  test('invalid website render fields are skipped without hiding valid threads', async () => {
+    const session = await signSession('boss@example.co.za', SECRET);
+    const invalid = [
+      { name: {} },
+      { message: [] },
+      { subject: {} },
+      { replies: [{ by: 'pa@example.co.za', at: '2026-10-25T12:00:00.000Z', body: {} }] },
+    ];
+    const { bucket } = r2({
+      [key]: JSON.stringify(item()),
+      ...mailSeed('submissions', invalid.length, (id, submittedAt, n) => item({ id, submittedAt, ...invalid[n] })),
+    }, 2);
+    const e = env(bucket);
+    const list = await handleInboxList(get('/api/mail/inbox', session), e);
+    assert.deepEqual((await list.json()).items.map((item) => item.id), ['abc-1']);
+    for (let n = 0; n < invalid.length; n++) {
+      const res = await handleInboxMessage(get(`/api/mail/message?id=mail-${n}`, session), e);
+      assert.equal(res.status, 404);
+    }
+  });
 });
 
 describe('handleInboxReply', () => {
@@ -227,6 +263,50 @@ describe('handleInboxReply', () => {
     const res = await handleInboxReply(post({ id: 'abc-1', body: 'Hi' }, session), env(bucket));
     assert.equal(res.status, 502);
     assert.equal(JSON.parse(store.get(key)).replies.length, 0);
+  });
+
+  test('R2 failure after acceptance reports sent and attempts the Sent copy once', async () => {
+    const session = await signSession('boss@example.co.za', SECRET);
+    for (const [failure, sentFailure] of [
+      ['get', false], ['put', false], ['conflict', false], [null, true], ['put', true],
+    ]) {
+      mockBrevo();
+      const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
+      const { get: read, put } = bucket;
+      const copies = [];
+      bucket.get = async (recordKey) => {
+        if (brevoCalls.length && failure === 'get') throw new Error('thread read failed');
+        return read(recordKey);
+      };
+      bucket.put = async (recordKey, value, options) => {
+        if (recordKey === key && failure === 'put') throw new Error('thread write failed');
+        if (recordKey === key && failure === 'conflict') return null;
+        if (recordKey.startsWith('sent/')) {
+          copies.push(JSON.parse(value));
+          if (sentFailure) throw new Error('sent write failed');
+        }
+        return put(recordKey, value, options);
+      };
+      const res = await handleInboxReply(post({ id: 'abc-1', body: 'Dankie' }, session), env(bucket));
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), {
+        ok: true, outcome: 'sent-not-filed', threadFiled: failure === null, sentFiled: !sentFailure,
+      });
+      assert.equal(brevoCalls.length, 1);
+      assert.deepEqual(brevoCalls[0].body.to, [{ email: 'jan@example.co.za' }]);
+      assert.ok(!('bcc' in brevoCalls[0].body));
+      assert.equal(copies.length, 1);
+      assert.equal(copies[0].threadId, 'abc-1');
+      assert.deepEqual(copies[0].to, ['jan@example.co.za']);
+      assert.equal(JSON.parse(store.get(key)).replies.length, failure === null ? 1 : 0);
+    }
+  });
+
+  test('filing notices in both languages say the mail was sent and not to send it again', () => {
+    for (const name of ['sentNotInThread', 'sentNotInSent', 'sentNotInEither']) {
+      assert.match(boardCopy.en[name], /was sent.*do not send it again/i);
+      assert.match(boardCopy.af[name], /is gestuur.*moenie dit weer stuur nie/i);
+    }
   });
 
   test('400 when the visitor left no email address', async () => {
@@ -525,6 +605,23 @@ describe('handleInboxSent', () => {
     assert.ok(!('body' in items[0]));
     const one = await handleInboxSent(get('/api/mail/sent?id=abc123', session), env(bucket));
     assert.equal((await one.json()).item.body, 'Hallo daar');
+  });
+
+  test('malformed Sent text fields and thread IDs are not returned to the UI', async () => {
+    const session = await signSession('boss@example.co.za', SECRET);
+    const { bucket } = r2({
+      [sentKey]: JSON.stringify(sentItem()),
+      ...mailSeed('sent', 4, (id, at, n) => sentItem({
+        id, at, ...[{ subject: { invalid: true } }, { body: [] }, { at: {} }, { threadId: [] }][n],
+      })),
+    }, 2);
+    const e = env(bucket);
+    const list = await handleInboxSent(get('/api/mail/sent', session), e);
+    assert.deepEqual((await list.json()).items.map((item) => item.id), ['abc123']);
+    for (let n = 0; n < 4; n++) {
+      const res = await handleInboxSent(get(`/api/mail/sent?id=mail-${n}`, session), e);
+      assert.equal(res.status, 404);
+    }
   });
 
   test('oversized Sent fails explicitly within the budget; later-page ID actions still work', async () => {
