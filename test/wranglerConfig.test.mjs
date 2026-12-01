@@ -18,14 +18,20 @@ describe('Struisbaai deployment isolation', () => {
     assert.equal(config.vars.GALLERY_WRITES_PAUSED, 'off');
     assert.deepEqual(config.routes, [{ pattern: 'sdastruisbaai.co.za', custom_domain: true }]);
     assert.ok(!('send_email' in config));
-    assert.deepEqual(config.r2_buckets, [{ binding: 'CMS', bucket_name: 'struisbaai-cms' }]);
+    assert.deepEqual(config.r2_buckets, [
+      { binding: 'CMS', bucket_name: 'struisbaai-cms' },
+      { binding: 'SUBMISSIONS', bucket_name: 'sda-struisbaai' },
+    ]);
     assert.deepEqual(config.images, { binding: 'IMAGES' });
     assert.deepEqual(config.secrets.required, ['BREVO_API_KEY', 'CONTACT_EMAIL_TO', 'CONTACT_EMAIL_FROM']);
     assert.equal(config.vars.BOARD_MAIL, 'on');
+    assert.equal(config.vars.MAIL_SEND_FROM, 'welkom@sdastruisbaai.co.za');
+    assert.equal(config.vars.BOARD_SEND_AS, '');
     // Board identities live in deploy config: a deploy from config replaces
     // every binding, so leaving them empty wipes the dashboard's addresses.
     assert.equal(config.vars.BOARD_ALLOWED_EMAILS, 'rainiersvn1@gmail.com');
     assert.equal(config.vars.BOARD_ADMIN_EMAILS, 'rainiersvn1@gmail.com');
+    assert.equal(config.vars.BOARD_ADMIN_ONLY_EMAILS, 'rainiersvn1@gmail.com');
   });
 
   test('devtest uses a dedicated Struisbaai CMS bucket and no mail binding', () => {
@@ -38,6 +44,7 @@ describe('Struisbaai deployment isolation', () => {
     assert.deepEqual(devtest.images, { binding: 'IMAGES' });
     assert.deepEqual(devtest.secrets.required, ['BREVO_API_KEY', 'CONTACT_EMAIL_TO', 'CONTACT_EMAIL_FROM']);
     assert.equal(devtest.vars.BOARD_MAIL, 'off');
+    assert.ok(!('MAIL_SEND_FROM' in devtest.vars));
     assert.ok(!('BOARD_ALLOWED_EMAILS' in devtest.vars));
   });
 
