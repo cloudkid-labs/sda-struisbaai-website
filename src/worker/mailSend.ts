@@ -31,35 +31,34 @@ export type SentItem = {
 
 /**
  * Files one outbound mail under `sent/`. Best-effort like every other R2
- * write here: a failed put is logged, never fatal — the mail already went.
+ * write here: returns whether the copy was filed, never whether the mail went.
  */
 export async function storeSent(
   env: MailSendEnv,
   item: Omit<SentItem, 'id' | 'at'>,
-): Promise<void> {
-  if (!env.SUBMISSIONS) return;
-  const at = new Date().toISOString();
-  const [date] = at.split('T');
-  const rand = [...crypto.getRandomValues(new Uint8Array(6))]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  const id = `${Date.now().toString(36)}${rand}`;
+): Promise<boolean> {
+  if (!env.SUBMISSIONS) return false;
   try {
-    await env.SUBMISSIONS.put(
+    const at = new Date().toISOString();
+    const [date] = at.split('T');
+    const rand = [...crypto.getRandomValues(new Uint8Array(6))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const id = `${Date.now().toString(36)}${rand}`;
+    const stored = await env.SUBMISSIONS.put(
       `sent/${date.replaceAll('-', '/')}/${at}-${id}.json`,
       JSON.stringify({ ...item, id, at }),
+      { onlyIf: { etagDoesNotMatch: '*' } },
     );
+    if (stored === null) console.error('mailsend: sent key already exists');
+    return stored !== null;
   } catch {
     console.error('mailsend: sent store FAILED');
+    return false;
   }
 }
 
-const ARCHIVE_BCC = 'archive@sdatygerberg.co.za';
-// shortcut: single literal instead of a third env name; if the archive ever
-// moves, promote this to MAIL_SEND_BCC and pin it in the routing doc + test.
-// (archive@ files into R2 under the 7-year retention, C-65.)
-
-export type MailSendOutcome = 'sent' | 'invalid' | 'unauthorised' | 'not-allowed' | 'not-configured' | 'send-error';
+export type MailSendOutcome = 'sent' | 'sent-not-filed' | 'invalid' | 'unauthorised' | 'not-allowed' | 'not-configured' | 'send-error';
 
 /** Deliberately loose, same as contact.ts — replying proves deliverability. */
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -128,12 +127,7 @@ export async function sendViaBrevoWithId(
       body: JSON.stringify({
         sender: { email: from },
         to: to.map((email) => ({ email })),
-        // Replies return through Email Routing to the church inbox.
         replyTo: { email: from },
-        // Do not duplicate a recipient when an admin sends directly to archive@.
-        bcc: to.some((email) => email.trim().toLowerCase() === ARCHIVE_BCC)
-          ? undefined
-          : [{ email: ARCHIVE_BCC }],
         subject,
         textContent: text,
         htmlContent: html,
@@ -245,7 +239,7 @@ export async function handleMailSend(request: Request, env: MailSendEnv): Promis
   const cleanSubject = headerSafe(subject, MAX_SUBJECT);
   const cleanTo = [...new Set(to.map((a) => a.toLowerCase()))];
   // The body goes out exactly as written — no attribution footer. Who sent
-  // what stays in the Worker logs and the R2 archive, never in the message.
+  // what stays in the Worker logs and the Sent record, never in the message.
   // The HTML alternative carries the church signature with the hosted logo:
   // Brevo's attachment schema has no contentId, so a cid: reference can never
   // resolve — the remote URL renders through every major inbox's image proxy.
@@ -253,8 +247,7 @@ export async function handleMailSend(request: Request, env: MailSendEnv): Promis
     console.log(`mailsend: outcome=send-error from=${from} by=${session.email}`);
     return json({ ok: false, outcome: 'send-error' }, 502);
   }
-  // The Sent-box record. Best-effort: the mail went, so a failed put only logs.
-  await storeSent(env, {
+  const sentFiled = await storeSent(env, {
     by: session.email,
     from,
     to: cleanTo,
@@ -264,5 +257,5 @@ export async function handleMailSend(request: Request, env: MailSendEnv): Promis
     threadId: null,
   });
   console.log(`mailsend: outcome=sent from=${from} by=${session.email}`);
-  return json({ ok: true, outcome: 'sent' }, 200);
+  return json({ ok: true, outcome: env.SUBMISSIONS && !sentFiled ? 'sent-not-filed' : 'sent' }, 200);
 }

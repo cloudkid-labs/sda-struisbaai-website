@@ -241,6 +241,7 @@ describe('handleContact delivery — C-31, C-34', () => {
     assert.equal(json.outcome, 'forwarded');
     assert.equal(store.puts.length, 1);
     assert.match(store.puts[0].key, /^submissions\/202\d\//);
+    assert.deepEqual(store.puts[0].options?.onlyIf, { etagDoesNotMatch: '*' });
     const submission = JSON.parse(store.puts[0].body);
     assert.equal(submission.message, 'Hallo');
     assert.deepEqual(submission.replies, []);

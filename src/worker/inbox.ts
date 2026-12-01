@@ -2,6 +2,7 @@
 
 import { verifySession, isAdmin, isAdminOnlyEmail, isSuperAdmin, allowedFrom, senders, type AuthEnv } from './auth';
 import { sendViaBrevoWithId, storeSent, type MailSendEnv, type SentItem } from './mailSend';
+import { BOARD_MAIL_ADDRESS } from '../lib/mailSettings';
 import { isUnread, isWebsiteThread } from '../lib/mailUnread';
 import { mailHtml, LOGO_REMOTE_URL } from './signature';
 
@@ -34,28 +35,22 @@ export type Submission = {
   readBy?: string;
 };
 
-/** Visitor-facing enquiries always answer as the public role address. */
-const TOPIC_FROM: Record<string, string> = {
-  connect: 'welkom@sdatygerberg.co.za',
-  'bible-study': 'welkom@sdatygerberg.co.za',
-};
-
 /** The subject every reply on a thread carries, so the visitor's mail app threads it. */
 const TOPIC_SUBJECT: Record<string, string> = {
-  connect: 'Jou boodskap aan Tygerberg SDA',
+  connect: 'Jou boodskap aan Struisbaai SDA',
   'bible-study': 'Bybelstudie-versoek',
 };
 
 /**
  * The address a thread is answered from: its own, when that is one the
- * Worker can send as, else the topic's role address. A stored address that
+ * Worker can send as, else the board's role address. A stored address that
  * is not a configured sender would otherwise block every reply, an
  * administrator's included.
  */
-export function replyAddressFor(env: InboxEnv, item: Pick<Submission, 'replyFrom' | 'topic'>): string {
+function replyAddressFor(env: InboxEnv, item: Pick<Submission, 'replyFrom'>): string {
   const own = item.replyFrom?.trim().toLowerCase();
   if (own && senders(env).has(own)) return own;
-  return TOPIC_FROM[item.topic] ?? 'welkom@sdatygerberg.co.za';
+  return BOARD_MAIL_ADDRESS;
 }
 
 /**
@@ -83,6 +78,10 @@ async function updateThread(
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_LIST = 100;
 const MAX_REPLY_CHARS = 10_000;
+// Workers Free allows 1,000 internal subrequests; leave room for CMS, forwarding and writes.
+const MAX_SCAN_OPS = 950;
+const mailPrefixes = ['submissions/', 'sent/'] as const;
+type MailPrefix = typeof mailPrefixes[number];
 
 function json(body: unknown, status: number): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -120,36 +119,107 @@ function canSeeSent(env: InboxEnv, sessionEmail: string, item: SentItem): boolea
   return allowedFrom(env, sessionEmail).includes((item.from ?? '').trim().toLowerCase());
 }
 
-/**
- * R2 keys carry an ISO timestamp prefix, so the stable thread id is the
- * suffix. One lookup for message, reply and delete — three copies already
- * disagreed once.
- */
-async function findSubmissionKey(env: InboxEnv, id: string): Promise<string | null> {
-  if (!id || id.includes('/') || id.includes('..')) return null;
-  if (!env.SUBMISSIONS) return null;
-  const listed = await env.SUBMISSIONS.list({ prefix: 'submissions/', limit: 1000 });
-  return listed.objects.map((o) => o.key).find((k) => k.endsWith(`-${id}.json`)) ?? null;
+const optionalText = (value: unknown) => value == null || typeof value === 'string';
+
+function websiteThread(item: Submission | null): item is Submission {
+  return Boolean(item && isWebsiteThread(item) &&
+    typeof item.name === 'string' && typeof item.message === 'string' && typeof item.submittedAt === 'string' &&
+    optionalText(item.replyFrom) && optionalText(item.email) && optionalText(item.phone) && optionalText(item.subject) &&
+    (item.replies == null || (Array.isArray(item.replies) && item.replies.every((r) =>
+      r && typeof r.by === 'string' && typeof r.at === 'string' && optionalText(r.body) && optionalText(r.messageId)))));
 }
 
-/**
- * Finds a stored item by id across both the inbox and sent prefixes — used by
- * trash and permanent delete so either kind of mail can be addressed by id.
- */
-async function findObjectKey(env: InboxEnv, id: string): Promise<string | null> {
-  if (!id || id.includes('/') || id.includes('..')) return null;
-  if (!env.SUBMISSIONS) return null;
-  for (const prefix of ['submissions/', 'sent/']) {
-    const listed = await env.SUBMISSIONS.list({ prefix, limit: 1000 });
-    const hit = listed.objects.map((o) => o.key).find((k) => k.endsWith(`-${id}.json`));
-    if (hit) return hit;
+function validSent(item: SentItem | null): item is SentItem {
+  return Boolean(item && typeof item.from === 'string' &&
+    typeof item.subject === 'string' && typeof item.body === 'string' && typeof item.at === 'string' &&
+    optionalText(item.threadId) &&
+    Array.isArray(item.to) && item.to.every((address) => typeof address === 'string'));
+}
+
+function mailId(key: string): string | undefined {
+  const id = /\/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z-([^/]+)\.json$/.exec(key)?.[1];
+  return id && id === id.trim() && !id.includes('..') ? id : undefined;
+}
+
+const matchesMailId = (id: unknown, key: string) => typeof id === 'string' && id === mailId(key);
+
+const missingMail = () => json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
+const mailConflict = () => json({ ok: false, outcome: 'mail-conflict' }, 409);
+const mailboxLimit = () => json({ ok: false, outcome: 'mailbox-limit' }, 503);
+
+async function* mailKeys(bucket: R2Bucket, prefix: MailPrefix, budget: { left: number }) {
+  let cursor: string | undefined;
+  do {
+    if (budget.left-- <= 0) {
+      yield null;
+      return;
+    }
+    const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    for (const { key } of page.objects) yield key;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
+async function* mailMatches(bucket: R2Bucket, id: string, budget: { left: number }) {
+  for (const prefix of mailPrefixes) {
+    for await (const key of mailKeys(bucket, prefix, budget)) {
+      if (key === null || mailId(key) === id) yield { prefix, key };
+      if (key === null) return;
+    }
   }
-  return null;
+}
+
+/** Reserve one body read per key before fetching any summaries. */
+async function newestMailKeys(bucket: R2Bucket, prefix: MailPrefix): Promise<string[] | null> {
+  const budget = { left: MAX_SCAN_OPS };
+  const keys: string[] = [];
+  for await (const key of mailKeys(bucket, prefix, budget)) {
+    if (key === null || keys.length >= budget.left) return null;
+    keys.push(key);
+  }
+  return keys.length <= budget.left ? keys.reverse() : null;
+}
+
+type MailRecord = { key: string; etag: string } & (
+  { prefix: 'submissions/'; item: Submission } | { prefix: 'sent/'; item: SentItem }
+);
+
+/** IDs are shared across the two boxes; never pick one of several matches. */
+async function resolveMail(bucket: R2Bucket, env: InboxEnv, email: string, id: string): Promise<MailRecord | Response> {
+  // Finish the key scan before checking visibility so hidden IDs don't change its outcome.
+  const budget = { left: MAX_SCAN_OPS - 2 };
+  const matches: { prefix: MailPrefix; key: string }[] = [];
+  for await (const { prefix, key } of mailMatches(bucket, id, budget)) {
+    if (key === null) return mailboxLimit();
+    if (matches.length < 2) matches.push({ prefix, key });
+  }
+  let found: MailRecord | undefined;
+  for (const { prefix, key } of matches) {
+    const obj = await bucket.get(key);
+    if (!obj) return missingMail();
+    const item = await obj.json<Submission | SentItem | null>().catch(() => null);
+    if (item?.id !== id) return missingMail();
+    const base = { key, etag: obj.etag };
+    let match: MailRecord;
+    if (prefix === 'submissions/') {
+      const thread = item as Submission;
+      if (!websiteThread(thread) || !canSeeThread(env, email, thread)) return missingMail();
+      match = { ...base, prefix, item: { ...thread, replies: thread.replies ?? [] } };
+    } else {
+      const sent = item as SentItem;
+      if (!validSent(sent) || !canSeeSent(env, email, sent)) return missingMail();
+      match = { ...base, prefix, item: sent };
+    }
+    // Report a conflict only when the caller can see both records.
+    if (found) return mailConflict();
+    found = match;
+  }
+  return found ?? missingMail();
 }
 
 /**
- * Lists the newest submissions first. Keys sort oldest-first (ISO timestamp
- * prefix), so the Worker reverses after a bounded list — R2 has no desc.
+ * Lists newest visible submissions first, only after checking the scan fits.
+ * shortcut: reserve a body read per key, index visibility before high volume.
  */
 export async function handleInboxList(request: Request, env: InboxEnv): Promise<Response> {
   const session = await verifySession(request, env);
@@ -161,22 +231,22 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
   }
   if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
 
-  const listed = await env.SUBMISSIONS.list({ limit: MAX_LIST, prefix: 'submissions/' });
-  const keys = listed.objects.map((o) => o.key).reverse();
   const trashedOnly = new URL(request.url).searchParams.get('trashed') === '1';
   const items: Omit<Submission, 'message'>[] = [];
+  const keys = await newestMailKeys(env.SUBMISSIONS, 'submissions/');
+  if (!keys) return mailboxLimit();
   for (const key of keys) {
     const obj = await env.SUBMISSIONS.get(key);
     if (!obj) continue;
     try {
       const s = (await obj.json()) as Submission;
-      const { message: _omitted, ...summary } = s;
-      if (trashedOnly !== Boolean(s.trashedAt)) continue;
       // Board mail is the website's enquiries; other mail is delivered to the
       // church's mailboxes and never listed here.
-      if (!isWebsiteThread(s)) continue;
+      if (!websiteThread(s) || !matchesMailId(s.id, key) || trashedOnly !== Boolean(s.trashedAt)) continue;
       if (!canSeeThread(env, session.email, s)) continue;
-      items.push(summary);
+      const { message: _omitted, ...summary } = s;
+      items.push({ ...summary, replies: s.replies ?? [] });
+      if (items.length === MAX_LIST) break;
     } catch {
       // A stray object is skipped, never fatal — the log says which key.
       console.error(`inbox: unreadable object skipped key=${key}`);
@@ -187,9 +257,8 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
 }
 
 /**
- * PUT /api/mail/trash?id= — soft-deletes the thread by stamping trashedAt;
- * with `&restore=1`, clears the stamp instead. Admin only, like permanent
- * delete. The copy stays in R2 until permanent delete removes it.
+ * PUT /api/mail/trash?id=&source= - stamps trashedAt, or clears it with
+ * `&restore=1`. Admin only. The original record stays in R2.
  */
 export async function handleInboxTrash(request: Request, env: InboxEnv): Promise<Response> {
   const session = await verifySession(request, env);
@@ -206,24 +275,35 @@ export async function handleInboxTrash(request: Request, env: InboxEnv): Promise
   if (request.method !== 'PUT') {
     return json({ ok: false, outcome: 'invalid', errors: ['method'] }, 405);
   }
-  const id = str(new URL(request.url).searchParams.get('id'));
-  const restore = new URL(request.url).searchParams.get('restore') === '1';
+  const params = new URL(request.url).searchParams;
+  const id = str(params.get('id'));
+  const source = params.get('source');
+  const restore = params.get('restore') === '1';
   if (!id || id.includes('/') || id.includes('..')) {
     return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
   }
-  const key = await findObjectKey(env, id);
-  if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-  const obj = await env.SUBMISSIONS.get(key);
-  if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-  const item = (await obj.json()) as Submission;
+  if (source !== 'inbox' && source !== 'sent') {
+    return json({ ok: false, outcome: 'invalid', errors: ['source'] }, 400);
+  }
+  const record = await resolveMail(env.SUBMISSIONS, env, session.email, id);
+  if (record instanceof Response) return record;
+  if (record.prefix !== (source === 'inbox' ? 'submissions/' : 'sent/')) return missingMail();
+  const { key, etag, item } = record;
   item.trashedAt = restore ? undefined : new Date().toISOString();
-  await env.SUBMISSIONS.put(key, JSON.stringify(item));
+  if (!await env.SUBMISSIONS.put(key, JSON.stringify(item), { onlyIf: { etagMatches: etag } })) {
+    return mailConflict();
+  }
   console.log(`inbox: ${restore ? 'restored' : 'trashed'} key=${key} by=${session.email}`);
   return json({ ok: true }, 200);
 }
 
 /** GET /api/mail/message?id= — one full thread, message included. */
 export async function handleInboxMessage(request: Request, env: InboxEnv): Promise<Response> {
+  if (request.method !== 'GET') {
+    return Response.json({ ok: false, outcome: 'invalid', errors: ['method'] }, {
+      status: 405, headers: { Allow: 'GET', 'Cache-Control': 'no-store' },
+    });
+  }
   const session = await verifySession(request, env);
   if (!session.ok) {
     return json(
@@ -233,24 +313,21 @@ export async function handleInboxMessage(request: Request, env: InboxEnv): Promi
   }
   if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
 
-  if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
-
   const id = str(new URL(request.url).searchParams.get('id'));
-  const key = await findSubmissionKey(env, id);
-  if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, !id || id.includes('/') || id.includes('..') ? 400 : 404);
-  const obj = await env.SUBMISSIONS!.get(key);
-  if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-  const item = (await obj.json()) as Submission;
-  if (!isWebsiteThread(item) || !canSeeThread(env, session.email, item)) {
-    return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
+  if (!id || id.includes('/') || id.includes('..')) {
+    return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
   }
+  const record = await resolveMail(env.SUBMISSIONS, env, session.email, id);
+  if (record instanceof Response) return record;
+  if (record.prefix !== 'submissions/') return missingMail();
+  const { key, etag, item } = record;
   if (isUnread(item)) {
     // Opening it is reading it — again after each emailed answer. Only if
     // nothing wrote the thread since this read (a reply landing now must never
     // be overwritten); a lost stamp leaves it unread, never fails the open.
     const stamped: Submission = { ...item, readAt: new Date().toISOString(), readBy: session.email };
     try {
-      if (await env.SUBMISSIONS.put(key, JSON.stringify(stamped), { onlyIf: { etagMatches: obj.etag } })) {
+      if (await env.SUBMISSIONS.put(key, JSON.stringify(stamped), { onlyIf: { etagMatches: etag } })) {
         Object.assign(item, { readAt: stamped.readAt, readBy: stamped.readBy });
       }
     } catch {
@@ -262,38 +339,9 @@ export async function handleInboxMessage(request: Request, env: InboxEnv): Promi
 }
 
 /**
- * DELETE /api/mail/message?id= — removes the thread from R2. Admin list only:
- * everyone else gets 403, signed out or not, so the endpoint leaks nothing
- * about which ids exist.
- */
-export async function handleInboxDelete(request: Request, env: InboxEnv): Promise<Response> {
-  const session = await verifySession(request, env);
-  if (!session.ok) {
-    return json(
-      { ok: false, outcome: session.outcome },
-      session.outcome === 'not-configured' ? 503 : 401,
-    );
-  }
-  if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
-  if (!isAdmin(env, session.email)) {
-    return json({ ok: false, outcome: 'forbidden' }, 403);
-  }
-  const id = str(new URL(request.url).searchParams.get('id'));
-  if (!id || id.includes('/') || id.includes('..')) {
-    return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
-  }
-  const key = await findObjectKey(env, id);
-  if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-  await env.SUBMISSIONS.delete(key);
-  console.log(`inbox: deleted key=${key} by=${session.email}`);
-  return json({ ok: true }, 200);
-}
-
-/**
  * GET /api/mail/sent — the Sent box. Without `id`, newest-first summaries
  * (bodies omitted); with `?id=`, the full stored item. Session-gated like the
- * inbox; every send is recorded by storeSent, so this is the complete
- * outbound history next to the inbox's inbound one.
+ * inbox; the list is capped at the newest visible records, like the inbox.
  */
 export async function handleInboxSent(request: Request, env: InboxEnv): Promise<Response> {
   const session = await verifySession(request, env);
@@ -306,30 +354,26 @@ export async function handleInboxSent(request: Request, env: InboxEnv): Promise<
   if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
 
   const id = str(new URL(request.url).searchParams.get('id'));
-  const listed = await env.SUBMISSIONS.list({ prefix: 'sent/', limit: 1000 });
-  const keys = listed.objects.map((o) => o.key).reverse();
   const trashedOnly = new URL(request.url).searchParams.get('trashed') === '1';
   if (id) {
     if (id.includes('/') || id.includes('..')) {
       return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
     }
-    const key = keys.find((k) => k.endsWith(`-${id}.json`));
-    if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-    const obj = await env.SUBMISSIONS.get(key);
-    if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-    const item = (await obj.json()) as SentItem;
-    if (trashedOnly !== Boolean(item.trashedAt) || !canSeeSent(env, session.email, item)) {
-      return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-    }
-    return json({ ok: true, item }, 200);
+    const record = await resolveMail(env.SUBMISSIONS, env, session.email, id);
+    if (record instanceof Response) return record;
+    if (record.prefix !== 'sent/' || trashedOnly !== Boolean(record.item.trashedAt)) return missingMail();
+    return json({ ok: true, item: record.item }, 200);
   }
   const items: Omit<SentItem, 'body'>[] = [];
+  const keys = await newestMailKeys(env.SUBMISSIONS, 'sent/');
+  if (!keys) return mailboxLimit();
   for (const key of keys) {
     const obj = await env.SUBMISSIONS.get(key);
     if (!obj) continue;
     try {
       const s = (await obj.json()) as SentItem;
-      if (trashedOnly !== Boolean(s.trashedAt) || !canSeeSent(env, session.email, s)) continue;
+      if (!validSent(s) || !matchesMailId(s.id, key) || trashedOnly !== Boolean(s.trashedAt) ||
+        !canSeeSent(env, session.email, s)) continue;
       const { body: _omitted, ...summary } = s;
       items.push(summary);
     } catch {
@@ -392,14 +436,10 @@ export async function handleInboxReply(request: Request, env: InboxEnv): Promise
     return json({ ok: false, outcome: 'invalid', errors: !text ? ['body'] : ['id'] }, 400);
   }
 
-  const key = await findSubmissionKey(env, id);
-  if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-  const obj = await env.SUBMISSIONS.get(key);
-  if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-  const item = (await obj.json()) as Submission;
-  if (!isWebsiteThread(item) || !canSeeThread(env, session.email, item)) {
-    return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
-  }
+  const record = await resolveMail(env.SUBMISSIONS, env, session.email, id);
+  if (record instanceof Response) return record;
+  if (record.prefix !== 'submissions/') return missingMail();
+  const { key, item } = record;
   if (!item.email) {
     return json({ ok: false, outcome: 'invalid', errors: ['to'] }, 400);
   }
@@ -425,13 +465,14 @@ export async function handleInboxReply(request: Request, env: InboxEnv): Promise
   }
 
   const sentReply: SubmissionReply = { by: session.email, at: new Date().toISOString(), body: text, ...(messageId ? { messageId } : {}) };
-  // The mail is out; the thread must show it even if an answer landed meanwhile.
+  // Delivery succeeded. Neither filing attempt may turn it into a send failure.
   const kept = await updateThread(env.SUBMISSIONS, key, (t) => {
+    if (!websiteThread(t) || t.id !== item.id) return false;
     t.replies = [...(t.replies ?? []), sentReply];
     return true;
-  });
+  }).catch(() => null);
   if (!kept) console.error(`inbox: reply sent but not filed key=${key}`);
-  await storeSent(env, {
+  const sentFiled = await storeSent(env, {
     by: session.email,
     from,
     to: [item.email],
@@ -441,6 +482,7 @@ export async function handleInboxReply(request: Request, env: InboxEnv): Promise
     threadId: item.id,
   });
   console.log(`inbox: reply sent by=${session.email}`);
+  if (!kept || !sentFiled) return json({ ok: true, outcome: 'sent-not-filed', threadFiled: Boolean(kept), sentFiled }, 200);
   return json({ ok: true, outcome: 'sent' }, 200);
 }
 
@@ -484,7 +526,7 @@ export function stripQuoted(text: string): string {
  * Files an emailed answer under the website thread it answers, as an inbound
  * message; the thread turns unread and back under New. Matched by the
  * Message-ID of a reply we sent (In-Reply-To / References); failing that, by
- * the visitor's address on a thread we answered, under our reply subject.
+ * the visitor's address on a thread we answered, under our current or legacy reply subject.
  * Returns the thread id, or null when it answers none — such mail is only
  * delivered to the church's mailbox, never shown in Board mail.
  */
@@ -492,10 +534,11 @@ export async function fileInboundAnswer(bucket: R2Bucket, answer: InboundAnswer)
   const sender = answer.sender.trim().toLowerCase();
   const answers = ids(answer.inReplyTo, answer.references);
   const subject = answer.subject.toLowerCase();
-  const listed = await bucket.list({ prefix: 'submissions/', limit: 1000 });
   let byId: { key: string; id: string } | null = null;
   let bySender: { key: string; id: string; at: string } | null = null;
-  for (const { key } of listed.objects) {
+  const budget = { left: MAX_SCAN_OPS };
+  for await (const key of mailKeys(bucket, 'submissions/', budget)) {
+    if (key === null || budget.left-- <= 0) throw new Error('Board Mail scan limit reached');
     const obj = await bucket.get(key);
     if (!obj) continue;
     let item: Submission;
@@ -504,20 +547,26 @@ export async function fileInboundAnswer(bucket: R2Bucket, answer: InboundAnswer)
     } catch {
       continue;
     }
-    if (!isWebsiteThread(item) || item.trashedAt) continue;
+    if (!websiteThread(item) || !matchesMailId(item.id, key) || item.trashedAt) continue;
     const ours = (item.replies ?? []).filter((r) => !r.inbound);
     if (ours.some((r) => r.messageId && answers.has(`<${bare(r.messageId)}>`))) {
       byId = { key, id: item.id };
       break;
     }
     const base = (TOPIC_SUBJECT[item.topic] ?? '').toLowerCase();
+    const matchesSubject = (base && subject.includes(base)) ||
+      (item.topic === 'connect' && subject.includes('jou boodskap aan tygerberg sda'));
     const last = ours[ours.length - 1];
-    if (last && item.email?.toLowerCase() === sender && base && subject.includes(base) && (!bySender || last.at > bySender.at)) {
+    if (last && item.email?.toLowerCase() === sender && matchesSubject && (!bySender || last.at > bySender.at)) {
       bySender = { key, id: item.id, at: last.at };
     }
   }
   const hit = byId ?? bySender;
   if (!hit) return null;
+  for await (const { key } of mailMatches(bucket, hit.id, budget)) {
+    if (key === null) throw new Error('Board Mail scan limit reached');
+    if (key !== hit.key) return null;
+  }
   const messageId = answer.messageId ? `<${bare(answer.messageId)}>` : undefined;
   const entry: SubmissionReply = {
     by: sender,
@@ -527,6 +576,7 @@ export async function fileInboundAnswer(bucket: R2Bucket, answer: InboundAnswer)
     ...(messageId ? { messageId } : {}),
   };
   const kept = await updateThread(bucket, hit.key, (t) => {
+    if (!websiteThread(t) || t.id !== hit.id || t.trashedAt) return false;
     // The same mail delivered twice is filed once.
     if (messageId && (t.replies ?? []).some((r) => r.inbound && r.messageId === messageId)) return false;
     t.replies = [...(t.replies ?? []), entry];

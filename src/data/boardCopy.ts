@@ -63,21 +63,17 @@ export type BoardCopy = {
   replySubmit: string;
   replySending: string;
   noEmailBody: string;
-  deleteLabel: string;
-  deleteConfirm: string;
-  deleting: string;
   trashLabel: string;
   trashConfirm: string;
   trashing: string;
   restoreLabel: string;
   restoring: string;
-  deletePermanently: string;
-  deletePermanentlyConfirm: string;
-  deletingPermanently: string;
   trashEmpty: string;
   trashInbox: string;
   trashSent: string;
   errTrash: string;
+  errMailConflict: string;
+  errMailboxLimit: string;
   errRestore: string;
   errForbidden: string;
   errNotAllowed: string;
@@ -93,6 +89,9 @@ export type BoardCopy = {
   submitting: string;
   successHeading: string;
   successBody: string;
+  sentNotInThread: string;
+  sentNotInSent: string;
+  sentNotInEither: string;
   sendAnother: string;
   errValidation: string;
   errUnauthorised: string;
@@ -100,13 +99,6 @@ export type BoardCopy = {
   errSend: string;
   errNetwork: string;
 };
-
-export const FROM_ADDRESSES = [
-  'welkom@sdatygerberg.co.za',
-  'klerk@sdatygerberg.co.za',
-  'tesourier@sdatygerberg.co.za',
-  'kerk@sdatygerberg.co.za',
-];
 
 export const boardCopy: Record<Lang, BoardCopy> = {
   af: {
@@ -167,19 +159,15 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     replySubmit: 'Stuur antwoord',
     replySending: 'Stuur …',
     noEmailBody: 'Geen e-posadres verskaf nie — antwoord per telefoon.',
-    deleteLabel: 'Vee uit',
-    deleteConfirm: 'Vee hierdie boodskap uit?',
-    deleting: 'Vee uit …',
     trashLabel: 'Gooi weg',
     trashConfirm: 'Gooi hierdie boodskap weg?',
     trashing: 'Gooi weg …',
     restoreLabel: 'Herstel',
     restoring: 'Herstel …',
-    deletePermanently: 'Verwyder',
-    deletePermanentlyConfirm: 'Hierdie boordskap word permanent verwyder — dit kan nie ongedaan gemaak word nie. Weet u seker?',
-    deletingPermanently: 'Verwyder …',
-    errForbidden: 'Net admins kan boodskappe uitvee.',
+    errForbidden: 'Net administrateurs kan boodskappe na die vuilbak skuif of herstel.',
     errTrash: 'Die boodskap kon nie in die vuilbak beland nie. Probeer weer.',
+    errMailConflict: 'Die boodskap kon nie veilig gekies word nie. Geen verandering is gemaak nie.',
+    errMailboxLimit: 'Die posbus is te groot om volledig na te gaan. Kontak die administrateur.',
     errRestore: 'Die boodskap kon nie herstel word nie. Probeer weer.',
     errNotAllowed: 'Jy mag nie as hierdie adres skryf nie.',
     fromLabel: 'Stuur as',
@@ -194,11 +182,14 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     submitting: 'Stuur …',
     successHeading: 'E-pos gestuur',
     successBody: 'Die boodskap is namens die kerk gestuur.',
+    sentNotInThread: 'Jou antwoord is gestuur, maar kon nie by die gesprek gevoeg word nie. Moenie dit weer stuur nie.',
+    sentNotInSent: 'Jou boodskap is gestuur, maar geen afskrif is onder Gestuur gestoor nie. Moenie dit weer stuur nie.',
+    sentNotInEither: 'Jou antwoord is gestuur, maar is nie by die gesprek of onder Gestuur gestoor nie. Moenie dit weer stuur nie.',
     sendAnother: 'Skryf nog een',
     errValidation: 'Kontroleer die gemerkte velde en probeer weer.',
     errUnauthorised: 'Jy is nie op die kerkraadlys nie. Teken in met ’n ander rekening.',
     errNotConfigured: 'Die posdiens is nie opgestel nie. Probeer later weer.',
-    errSend: 'Die e-pos kon nie gestuur word nie. Probeer weer.',
+    errSend: 'Dit is onseker of die e-pos gestuur is. Bevestig die status voordat jy dit weer stuur.',
     errNetwork: 'Iets het met die verbinding verkeerd gegaan. Probeer weer.',
   },
   en: {
@@ -259,19 +250,15 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     replySubmit: 'Send reply',
     replySending: 'Sending …',
     noEmailBody: 'No email address given — answer by phone.',
-    deleteLabel: 'Delete',
-    deleteConfirm: 'Delete this message?',
-    deleting: 'Deleting …',
     trashLabel: 'Trash',
     trashConfirm: 'Trash this message?',
     trashing: 'Trashing …',
     restoreLabel: 'Restore',
     restoring: 'Restoring …',
-    deletePermanently: 'Delete',
-    deletePermanentlyConfirm: 'This will be permanently deleted — it cannot be undone. Are you sure?',
-    deletingPermanently: 'Deleting …',
-    errForbidden: 'Only admins can delete messages.',
+    errForbidden: 'Only admins can move messages to Trash or restore them.',
     errTrash: 'The message could not be trashed. Try again.',
+    errMailConflict: 'The message could not be selected safely. No change was made.',
+    errMailboxLimit: 'The mailbox is too large to check completely. Contact the administrator.',
     errRestore: 'The message could not be restored. Try again.',
     errNotAllowed: 'You may not send as this address.',
     fromLabel: 'Send as',
@@ -286,11 +273,14 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     submitting: 'Sending …',
     successHeading: 'Email sent',
     successBody: 'The message was sent on behalf of the church.',
+    sentNotInThread: 'Your reply was sent, but it could not be added to the conversation. Do not send it again.',
+    sentNotInSent: 'Your message was sent, but a copy could not be saved in Sent. Do not send it again.',
+    sentNotInEither: 'Your reply was sent, but it was not saved in the conversation or in Sent. Do not send it again.',
     sendAnother: 'Write another',
     errValidation: 'Check the highlighted fields and try again.',
     errUnauthorised: 'You are not on the board list. Sign in with a different account.',
     errNotConfigured: 'The mail service is not set up. Try again later.',
-    errSend: 'The email could not be sent. Try again.',
+    errSend: 'Send status is unknown. Check whether the email was sent before resending.',
     errNetwork: 'Something went wrong with the connection. Try again.',
   },
 };

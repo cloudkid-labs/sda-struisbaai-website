@@ -166,7 +166,7 @@ async function deliver(
   if (env.SUBMISSIONS) {
     try {
       const [date] = submittedAt.split('T');
-      await env.SUBMISSIONS.put(
+      const stored = await env.SUBMISSIONS.put(
         `submissions/${date.replaceAll('-', '/')}/${submittedAt}-${record.id}.json`,
         JSON.stringify({
           id: record.id,
@@ -179,7 +179,9 @@ async function deliver(
           message: clean.message,
           replies: [],
         }),
+        { onlyIf: { etagDoesNotMatch: '*' } },
       );
+      if (stored === null) console.error('contact: submission key already exists');
     } catch {
       console.error('contact: submission store FAILED');
     }

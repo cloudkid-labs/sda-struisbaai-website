@@ -6,7 +6,10 @@
   "routes": [{ "pattern": "sdastruisbaai.co.za", "custom_domain": true }],
   "main": "src/worker/index.ts",
   "images": { "binding": "IMAGES" },
-  "r2_buckets": [{ "binding": "CMS", "bucket_name": "struisbaai-cms" }],
+  "r2_buckets": [
+    { "binding": "CMS", "bucket_name": "struisbaai-cms" },
+    { "binding": "SUBMISSIONS", "bucket_name": "sda-struisbaai" }
+  ],
   "compatibility_date": "2025-01-09",
   "assets": {
     "directory": "./dist",
@@ -35,6 +38,7 @@
     "LIVE_CHECK_TZ": "Africa/Johannesburg",
     // Bare hostname: the siteverify response carries no scheme or trailing slash.
     "TURNSTILE_HOSTNAMES": "sdastruisbaai.co.za",
+    "MAIL_SEND_FROM": "welkom@sdastruisbaai.co.za",
     "BOARD_SEND_AS": "",
     "BOARD_ADMIN_EMAILS": "rainiersvn1@gmail.com",
     "BOARD_ADMIN_ONLY_EMAILS": "rainiersvn1@gmail.com",

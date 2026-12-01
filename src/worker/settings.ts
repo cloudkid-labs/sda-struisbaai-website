@@ -4,7 +4,7 @@ import { allowedFrom, isAdmin, isAdminOnlyEmail, isSuperAdmin, senders } from '.
 import { audit, keepHistory, readHeads, readJson, writeJson } from './cmsStore';
 import { currentVerified, destinationsConfigured, readVerified, type DestinationsEnv } from './destinations';
 import type { AuditChange } from '../lib/cms/auditDiff';
-import { normEmail, validateSettings, type MailSettings, type MemberProfile, type SettingsOptions } from '../lib/mailSettings';
+import { churchMailDomain, normEmail, validateSettings, type MailSettings, type MemberProfile, type SettingsOptions } from '../lib/mailSettings';
 
 /**
  * The Settings tab's storage and its one seam into the rest of the Worker
@@ -51,7 +51,7 @@ export function settingsOptions(env: SettingsEnv, verified: string[] = []): Sett
     senders: [...senders(env)].filter((a) => !isAdminOnlyEmail(env, a)),
     destinations,
     routeDestinations: [...new Set([...destinations, ...verified])],
-    domain: normEmail(env.CONTACT_EMAIL_FROM).split('@')[1] || 'sdatygerberg.co.za',
+    domain: churchMailDomain(env.CONTACT_EMAIL_FROM),
     forwardTo: normEmail(env.MAIL_FORWARD_TO),
     archive: normEmail(env.MAIL_ARCHIVE_TO),
   };

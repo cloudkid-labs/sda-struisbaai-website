@@ -2,7 +2,7 @@
 
 import { isSuperAdmin, type AuthEnv } from './auth';
 import { audit, readJson, writeJson } from './cmsStore';
-import { isEmail, normEmail } from '../lib/mailSettings';
+import { churchMailDomain, isEmail, normEmail } from '../lib/mailSettings';
 
 /**
  * Destination addresses, managed from Settings → Email settings (C-72).
@@ -62,14 +62,13 @@ export const destinationsConfigured = (env: DestinationsEnv) =>
   Boolean(env.EMAIL_ROUTING_API_TOKEN && env.EMAIL_ROUTING_ACCOUNT_ID && ACCOUNT_ID.test(env.EMAIL_ROUTING_ACCOUNT_ID));
 
 const hidden = (env: DestinationsEnv) => new Set(list(env.MAIL_DESTINATIONS_HIDDEN));
-const domain = (env: DestinationsEnv) => normEmail(env.CONTACT_EMAIL_FROM).split('@')[1] || 'sdatygerberg.co.za';
 
 /**
  * May this address be managed here? Not hidden, and not on the church domain:
  * a church address as a destination would loop mail back through the Worker.
  */
 export function manageable(env: DestinationsEnv, email: string): boolean {
-  return isEmail(email) && !hidden(env).has(email) && !email.endsWith(`@${domain(env)}`);
+  return isEmail(email) && !hidden(env).has(email) && !email.endsWith(`@${churchMailDomain(env.CONTACT_EMAIL_FROM)}`);
 }
 
 type CfResult<T> = { ok: true; result: T; info?: { total_pages?: number } } | { ok: false; status: number; codes: number[] };
