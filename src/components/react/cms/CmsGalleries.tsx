@@ -22,6 +22,7 @@ const labels = {
     working: 'Besig…', ready: 'Gereed', pending: 'Wag', draft: 'Konsep',
     failed: 'Die versoek het misluk. Probeer weer.',
     conflict: 'Die galery het intussen verander. Kopieer jou ongestoorde wysigings en herlaai die galery.',
+    'upload-rev': 'Herlaai die blad voordat jy foto’s oplaai.',
     invalid: 'Kontroleer die URL-naam, titels, datum en fotobesonderhede.',
     'publish-invalid': 'Kies ’n voorbladfoto en voeg alternatiewe teks in albei tale by elke foto.',
     'transform-unavailable': 'Cloudflare kon die foto nie verwerk nie. Probeer weer.',
@@ -44,6 +45,7 @@ const labels = {
     working: 'Working…', ready: 'Ready', pending: 'Queued', draft: 'Draft',
     failed: 'The request failed. Try again.',
     conflict: 'The gallery changed while you were editing. Copy your unsaved changes and reopen the gallery.',
+    'upload-rev': 'Reload the page before uploading photos.',
     invalid: 'Check the slug, titles, date and photo details.',
     'publish-invalid': 'Choose a cover and add alt text in both languages for every photo.',
     'transform-unavailable': 'Cloudflare could not process the photo. Try again.',
@@ -99,6 +101,8 @@ export function CmsGalleries() {
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [uploadStale, setUploadStale] = useState(false);
+  const uploadGate = useRef({ busy: false, stale: false });
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -125,11 +129,34 @@ export function CmsGalleries() {
   }
 
   async function run(action: () => Promise<void>) {
+    if (uploadGate.current.busy) return;
+    uploadGate.current.busy = true;
     setError('');
     setNotice('');
     setBusy(true);
     try { await action(); } catch (e) { setError(message(e)); }
-    finally { setBusy(false); }
+    finally {
+      uploadGate.current.busy = false;
+      setBusy(false);
+    }
+  }
+
+  function latchUploadStale(stale: boolean) {
+    uploadGate.current.stale = stale;
+    setUploadStale(stale);
+  }
+
+  function canUpload() {
+    return !!record && !!slugs && !uploadGate.current.busy && !uploadGate.current.stale;
+  }
+
+  function abortIfStale(error: unknown) {
+    const reason = message(error);
+    if (reason !== 'conflict' && reason !== 'not-found') return;
+    latchUploadStale(true);
+    setUploads(previous => previous.map(item => item.status !== 'ready'
+      ? { ...item, status: 'failed', error: 'conflict' } : item));
+    throw new Error('conflict');
   }
 
   async function save() {
@@ -137,6 +164,9 @@ export function CmsGalleries() {
     const { gallery } = await call(endpoint(slug), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ rev: record?.rev ?? 0, draft }),
+    }).catch(error => {
+      abortIfStale(error);
+      throw error;
     });
     if (!gallery) throw new Error('failed');
     load(gallery);
@@ -179,10 +209,10 @@ export function CmsGalleries() {
   }
 
   function uploadFiles(batch: Upload[], start: number) {
+    if (!canUpload()) return;
     setUploads(batch);
     return run(async () => {
-      const saved = await save();
-      const url = endpoint(saved.slug);
+      let saved = await save();
       for (let i = start; i < batch.length; i++) {
         const upload = batch[i];
         if (upload.status !== 'pending') continue;
@@ -191,11 +221,15 @@ export function CmsGalleries() {
         };
         mark('working');
         try {
-          const { gallery } = await call(url, { method: 'POST', body: upload.file });
+          const { gallery } = await call(endpoint(saved.slug) + '&rev=' + saved.rev, { method: 'POST', body: upload.file });
           if (!gallery) throw new Error('failed');
+          saved = gallery;
           load(gallery);
           mark('ready');
-        } catch (e) { mark('failed', message(e)); }
+        } catch (e) {
+          abortIfStale(e);
+          mark('failed', message(e));
+        }
       }
     }).catch(() => {});
   }
@@ -219,12 +253,15 @@ export function CmsGalleries() {
 
   // The Worker's canPublish, mirrored so the button says what the request would.
   const publishable = galleryPublishable(draft);
+  const uploadDisabled = busy || uploadStale || !slugs;
 
   return (
     <section className={cardClass} aria-label={copy.heading}>
       <h2 className="mb-4 font-serif text-2xl text-navy">{copy.heading}</h2>
       {!slugs && !error && <p role="status">{copy.loading}</p>}
-      {error && <p role="alert" className="mb-3 font-bold text-ink">{translate(error)}</p>}
+      {uploadStale && <p role="alert" className="mb-3 font-bold text-ink">{copy.conflict}</p>}
+      {error && !(uploadStale && error === 'conflict') &&
+        <p role="alert" className="mb-3 font-bold text-ink">{translate(error)}</p>}
       {notice && <p role="status" className="mb-3">{translate(notice)}</p>}
       <fieldset disabled={busy || !slugs} aria-busy={busy} className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -238,8 +275,10 @@ export function CmsGalleries() {
             if (!gallery) throw new Error('failed');
             setUploads([]);
             load(gallery);
+            latchUploadStale(false);
           })}>{copy.open}</button>
           <button type="button" className={buttonSecondary} onClick={() => {
+            latchUploadStale(false);
             setUploads([]);
             setError('');
             setNotice('');
@@ -266,21 +305,24 @@ export function CmsGalleries() {
               <div className="space-y-2">
                 <p>{copy.add}</p>
                 <div
-                  onClick={() => fileInput.current?.click()}
-                  onDragOver={event => { event.preventDefault(); setDragging(true); }}
+                  onClick={() => { if (canUpload()) fileInput.current?.click(); }}
+                  onDragOver={event => {
+                    event.preventDefault();
+                    if (canUpload()) setDragging(true);
+                  }}
                   onDragLeave={() => setDragging(false)}
                   onDrop={event => {
                     event.preventDefault();
                     setDragging(false);
                     addFiles(event.dataTransfer.files);
                   }}
-                  className={`grid cursor-pointer justify-items-center gap-2 rounded-xl border-2 border-dashed p-6 text-center text-[13.5px] transition-colors ${dragging ? 'border-orange bg-orange/10' : 'border-strong'}`}
+                  className={`grid justify-items-center gap-2 rounded-xl border-2 border-dashed p-6 text-center text-[13.5px] transition-colors ${uploadDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} ${dragging && !uploadDisabled ? 'border-orange bg-orange/10' : 'border-strong'}`}
                 >
                   {/* One click handler on the zone; the button's click bubbles to it, so Tab + Enter also opens the picker.
                       The input stops its own click so the picker does not re-trigger the zone handler. */}
-                  <button type="button" className={buttonAdd}>{copy.upload}</button>
+                  <button type="button" className={buttonAdd} disabled={uploadDisabled}>{copy.upload}</button>
                   <span>{copy.drop}</span>
-                  <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png" className="sr-only"
+                  <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png" className="sr-only" disabled={uploadDisabled}
                     onClick={event => event.stopPropagation()}
                     onChange={event => {
                       // Snapshot before clearing: input.value = '' empties the live FileList.
@@ -297,7 +339,7 @@ export function CmsGalleries() {
                   <li key={index}>
                     {upload.file.name} · {translate(upload.error ?? upload.status)}{' '}
                     {(upload.status === 'failed' || upload.status === 'pending') && (
-                      <button type="button" className="font-bold underline" onClick={() => {
+                      <button type="button" className="font-bold underline" disabled={uploadDisabled} onClick={() => {
                         void uploadFiles(uploads.map((item, i) => i === index ? { ...item, status: 'pending' } : item), index);
                       }}>{copy.retry}</button>
                     )}

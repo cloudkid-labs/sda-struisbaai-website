@@ -13,26 +13,46 @@ const RECORD_PREFIX = 'galleries/records/';
 const SIZES = { thumb: 640, full: 1600 } as const;
 const NO_STORE = { 'Cache-Control': 'no-store' };
 type Slot = keyof typeof SIZES;
-type Stored = { record: GalleryRecord; etag: string };
+type LiveRecord = GalleryRecord & { generation?: number };
+type Tombstone = Pick<GalleryRecord, 'slug' | 'rev'> & { deleted: true };
+type Entry = LiveRecord | Tombstone;
+type Stored<T extends Entry = Entry> = { record: T; etag: string };
 
 const recordKey = (slug: string) => RECORD_PREFIX + slug + '.json';
-const assetKey = (slug: string, id: string, file: string) => 'galleries/photos/' + slug + '/' + id + '/' + file;
+// Keep legacy sweeps disjoint from every generated namespace.
+const photoPrefix = ({ slug, generation }: LiveRecord) => generation === undefined
+  ? `galleries/photos/${slug}/`
+  : `galleries/photos-v2/${slug}/${generation}/`;
+const isLive = (value: Stored | null): value is Stored<LiveRecord> => value !== null && !('deleted' in value.record);
 const validSlug = isValidSlug;
 
 function json(body: object, status = 200) {
   return Response.json(body, { status, headers: NO_STORE });
 }
 
-async function readRecord(bucket: R2Bucket, slug: string): Promise<Stored | null> {
-  const object = await bucket.get(recordKey(slug));
-  return object ? { record: await object.json<GalleryRecord>(), etag: object.etag } : null;
+const conflict = () => json({ ok: false, outcome: 'conflict' }, 409);
+const notFound = () => json({ ok: false, outcome: 'not-found' }, 404);
+
+function galleryJson({ slug, rev, draft, published }: LiveRecord) {
+  return json({ ok: true, gallery: { slug, rev, draft, published } });
 }
 
-async function writeRecord(bucket: R2Bucket, record: GalleryRecord, current: Stored | null) {
-  const live = record.published;
+async function readRecord(bucket: R2Bucket, slug: string): Promise<Stored | null> {
+  const object = await bucket.get(recordKey(slug));
+  return object ? { record: await object.json<Entry>(), etag: object.etag } : null;
+}
+
+async function readLiveRecord(bucket: R2Bucket | undefined, slug: string | null) {
+  const current = bucket && validSlug(slug) ? await readRecord(bucket, slug) : null;
+  return isLive(current) ? current.record : null;
+}
+
+async function writeRecord(bucket: R2Bucket, record: Entry, current: Stored | null) {
+  const live = 'deleted' in record ? null : record.published;
   return bucket.put(recordKey(record.slug), JSON.stringify(record), {
     onlyIf: current ? { etagMatches: current.etag } : { etagDoesNotMatch: '*' },
-    customMetadata: live ? { live: JSON.stringify({ title: live.title, date: live.date, cover: live.cover }) } : {},
+    customMetadata: 'deleted' in record ? { deleted: 'true' }
+      : live ? { live: JSON.stringify({ title: live.title, date: live.date, cover: live.cover }) } : {},
   });
 }
 
@@ -49,11 +69,11 @@ async function galleryObjects(bucket: R2Bucket) {
 
 const slugOf = (object: R2Object) => object.key.slice(RECORD_PREFIX.length, -'.json'.length);
 
-async function deletePhotos(bucket: R2Bucket, slug: string) {
+async function deletePhotos(bucket: R2Bucket, prefix: string) {
   let cursor: string | undefined;
   do {
-    const page = await bucket.list({ prefix: 'galleries/photos/' + slug + '/', cursor });
-    await Promise.all(page.objects.map(object => bucket.delete(object.key)));
+    const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    if (page.objects.length) await bucket.delete(page.objects.map(object => object.key));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 }
@@ -67,7 +87,7 @@ export async function publicGalleryList(bucket?: R2Bucket): Promise<GallerySumma
 }
 
 export async function publishedGallery(bucket: R2Bucket | undefined, slug: string) {
-  return bucket && validSlug(slug) ? (await readRecord(bucket, slug))?.record.published ?? null : null;
+  return (await readLiveRecord(bucket, slug))?.published ?? null;
 }
 
 function localized(input: unknown, max: number): GalleryText | null {
@@ -140,7 +160,7 @@ async function transform(images: ImagesBinding, bytes: Uint8Array<ArrayBuffer>, 
   return { bytes: stripImageMetadata(result, 'image/webp'), ...size };
 }
 
-async function upload(request: Request, env: GalleryEnv, bucket: R2Bucket, slug: string, current: Stored) {
+async function upload(request: Request, env: GalleryEnv, bucket: R2Bucket, current: LiveRecord) {
   if (!env.IMAGES) return json({ ok: false, outcome: 'not-configured' }, 503);
   const bytes = await boundedBytes(request);
   if (!bytes) return json({ ok: false, outcome: 'size' }, 413);
@@ -151,35 +171,67 @@ async function upload(request: Request, env: GalleryEnv, bucket: R2Bucket, slug:
   }
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const id = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  if (current.record.draft.photos.some(photo => photo.id === id)) return json({ ok: true, gallery: current.record });
-  if (current.record.draft.photos.length >= 200) return json({ ok: false, outcome: 'photo-limit' }, 400);
+  const sameGeneration = (value: Stored | null): value is Stored<LiveRecord> =>
+    isLive(value) && value.record.generation === current.generation;
+  let latest = await readRecord(bucket, current.slug);
+  if (!sameGeneration(latest)) return conflict();
+  if (latest.record.draft.photos.some(photo => photo.id === id)) return galleryJson(latest.record);
+  if (latest.record.draft.photos.length >= 200) return json({ ok: false, outcome: 'photo-limit' }, 400);
 
+  const photoPath = photoPrefix(current) + id + '/';
+  const attempted: string[] = [];
+  async function storeAsset(file: string, data: Uint8Array, httpMetadata?: R2HTTPMetadata) {
+    const key = photoPath + file;
+    attempted.push(key);
+    await bucket.put(key, data, { httpMetadata });
+  }
+  async function cleanupIfRetired(observed: Stored | null) {
+    // A live namespace may have a concurrent upload of the same ID; require proof of retirement.
+    if (!observed || sameGeneration(observed)) return false;
+    await bucket.delete(attempted).catch(error => console.error('gallery: late upload cleanup failed', error));
+    return true;
+  }
+  async function verifyAndCleanupRetired() {
+    if (!attempted.length) return false;
+    const observed = await readRecord(bucket, current.slug).catch(error => {
+      console.error('gallery: could not verify retirement after upload failure', error);
+      return null;
+    });
+    return cleanupIfRetired(observed);
+  }
   let full;
   try {
     // Decode the original before stripping metadata so EXIF orientation can be applied.
     const thumb = await transform(env.IMAGES, bytes, SIZES.thumb);
     full = await transform(env.IMAGES, bytes, SIZES.full);
-    await bucket.put(assetKey(slug, id, 'original'), bytes, { httpMetadata: { contentType: type } });
-    await bucket.put(assetKey(slug, id, 'thumb.webp'), thumb.bytes);
-    await bucket.put(assetKey(slug, id, 'full.webp'), full.bytes);
+    await storeAsset('original', bytes, { contentType: type });
+    await storeAsset('thumb.webp', thumb.bytes);
+    await storeAsset('full.webp', full.bytes);
   } catch (error) {
     console.error('gallery: upload transform or storage failed', error);
+    if (await verifyAndCleanupRetired()) return conflict();
     return json({ ok: false, outcome: 'transform-unavailable' }, 502);
   }
 
   const photo = { id, width: full.width, height: full.height, alt: emptyGalleryText(), caption: emptyGalleryText() };
-  // Merge a completed upload into the latest draft without overwriting editor changes.
-  let latest: Stored | null = current;
-  for (let attempt = 0; attempt < 3 && latest; attempt++) {
-    const { record } = latest;
-    if (record.draft.photos.some(item => item.id === id)) return json({ ok: true, gallery: record });
-    if (record.draft.photos.length >= 200) return json({ ok: false, outcome: 'photo-limit' }, 400);
-    const draft = { ...record.draft, photos: [...record.draft.photos, photo], cover: record.draft.cover || id };
-    const next = { ...record, rev: record.rev + 1, draft };
-    if (await writeRecord(bucket, next, latest)) return json({ ok: true, gallery: next });
-    latest = await readRecord(bucket, slug);
+  try {
+    // Merge editor changes only within the incarnation that owns these bytes.
+    for (let attempt = 0; attempt < 3 && sameGeneration(latest); attempt++) {
+      const { record } = latest;
+      if (record.draft.photos.some(item => item.id === id)) return galleryJson(record);
+      if (record.draft.photos.length >= 200) return json({ ok: false, outcome: 'photo-limit' }, 400);
+      const draft = { ...record.draft, photos: [...record.draft.photos, photo], cover: record.draft.cover || id };
+      const next = { ...record, rev: record.rev + 1, draft };
+      if (await writeRecord(bucket, next, latest)) return galleryJson(next);
+      latest = await readRecord(bucket, current.slug);
+    }
+  } catch (error) {
+    console.error('gallery: upload record merge failed', error);
+    await verifyAndCleanupRetired();
+    return json({ ok: false, outcome: 'storage-unavailable' }, 503);
   }
-  return json({ ok: false, outcome: 'conflict' }, 409);
+  await cleanupIfRetired(latest);
+  return conflict();
 }
 
 type ReadBody = (request: Request) => Promise<
@@ -196,18 +248,26 @@ export async function handleGalleries(
   const url = new URL(request.url);
   const slug = url.searchParams.get('slug');
   if (request.method === 'GET' && slug === null) {
-    return json({ ok: true, slugs: (await galleryObjects(bucket)).map(slugOf) });
+    const objects = await galleryObjects(bucket);
+    return json({ ok: true, slugs: objects.filter(object => !object.customMetadata?.deleted).map(slugOf) });
   }
   if (!validSlug(slug)) return json({ ok: false, outcome: 'slug' }, 400);
   if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
     return json({ ok: false, outcome: 'origin' }, 403);
   }
   const current = await readRecord(bucket, slug);
+  const live = isLive(current) ? current.record : null;
   if (request.method === 'GET') {
-    return current ? json({ ok: true, gallery: current.record }) : json({ ok: false, outcome: 'not-found' }, 404);
+    return live ? galleryJson(live) : notFound();
   }
   if (request.method === 'POST') {
-    return current ? upload(request, env, bucket, slug, current) : json({ ok: false, outcome: 'not-found' }, 404);
+    if (!live) return notFound();
+    const [expected, duplicate] = url.searchParams.getAll('rev');
+    const rev = Number(expected);
+    if (duplicate !== undefined || !expected || !/^[1-9][0-9]*$/.test(expected) || !Number.isSafeInteger(rev)) {
+      return json({ ok: false, outcome: 'upload-rev' }, 400);
+    }
+    return rev === live.rev ? upload(request, env, bucket, live) : conflict();
   }
   if (request.method !== 'PUT' && request.method !== 'PATCH') {
     return json({ ok: false, outcome: 'method' }, 405);
@@ -215,39 +275,40 @@ export async function handleGalleries(
 
   const input = await readBody(request);
   if (!input.ok) return input.response;
-  const rev = current?.record.rev ?? 0;
-  if (input.body.rev !== rev) return json({ ok: false, outcome: 'conflict' }, 409);
+  if (input.body.rev !== (live?.rev ?? 0)) return conflict();
+  // A recreation accepts the CMS's rev 0 but continues the persisted revision sequence.
+  const nextRev = (current?.record.rev ?? 0) + 1;
   if (request.method === 'PATCH' && input.body.action === 'delete') {
-    if (!current) return json({ ok: false, outcome: 'not-found' }, 404);
-    // Record first: a failed cleanup leaves unreachable photos, never a gallery whose pictures are gone.
-    await bucket.delete(recordKey(slug));
-    await deletePhotos(bucket, slug).catch(error => console.error('gallery: photo cleanup failed', error));
+    if (!live) return notFound();
+    // R2 has no conditional delete. CAS away the content before touching its photos.
+    if (!await writeRecord(bucket, { slug, rev: nextRev, deleted: true }, current)) return conflict();
     await audit(bucket, { by, action: 'gallery.delete', target: `/gallery/${slug}/` });
+    await deletePhotos(bucket, photoPrefix(live)).catch(error => console.error('gallery: photo cleanup failed', error));
     return json({ ok: true });
   }
-  let next: GalleryRecord;
+  let next: LiveRecord;
   if (request.method === 'PUT') {
-    const draft = parseDraft(input.body.draft as Record<string, unknown> ?? {}, current?.record.draft);
+    const draft = parseDraft(input.body.draft as Record<string, unknown> ?? {}, live?.draft);
     if (!draft) return json({ ok: false, outcome: 'invalid' }, 400);
-    next = { slug, rev: rev + 1, draft, published: current?.record.published ?? null };
+    next = { slug, rev: nextRev, generation: live ? live.generation : nextRev, draft, published: live?.published ?? null };
   } else {
-    if (!current) return json({ ok: false, outcome: 'not-found' }, 404);
-    next = { ...current.record, rev: rev + 1 };
+    if (!live) return notFound();
+    next = { ...live, rev: nextRev };
     if (input.body.action === 'publish' && canPublish(next.draft)) next.published = next.draft;
     else if (input.body.action === 'unpublish') next.published = null;
     else return json({ ok: false, outcome: 'publish-invalid' }, 400);
   }
   const written = await writeRecord(bucket, next, current);
-  if (!written) return json({ ok: false, outcome: 'conflict' }, 409);
+  if (!written) return conflict();
   const action = request.method === 'PUT'
-    ? (current ? 'gallery.save' : 'gallery.create')
+    ? (live ? 'gallery.save' : 'gallery.create')
     : (next.published ? 'gallery.publish' : 'gallery.unpublish');
   await audit(bucket, { by, action, target: `/gallery/${slug}/` });
-  return json({ ok: true, gallery: next });
+  return galleryJson(next);
 }
 
-async function photoResponse(bucket: R2Bucket, slug: string, id: string, slot: Slot, method: string) {
-  const key = assetKey(slug, id, slot + '.webp');
+async function photoResponse(bucket: R2Bucket, gallery: LiveRecord, id: string, slot: Slot, method: string) {
+  const key = photoPrefix(gallery) + id + '/' + slot + '.webp';
   const object = method === 'HEAD' ? await bucket.head(key) : await bucket.get(key);
   if (!object) return new Response(null, { status: 404, headers: NO_STORE });
   return new Response(method === 'HEAD' ? null : (object as R2ObjectBody).body, {
@@ -263,12 +324,13 @@ export async function serveGalleryPhoto(request: Request, env: GalleryEnv, ctx: 
   if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers: NO_STORE });
   const [, slug, id, rendition] = match;
   const slot = rendition === 'thumb' ? 'thumb' : 'full';
-  const gallery = await publishedGallery(env.CMS, slug);
-  if (!gallery?.photos.some(photo => photo.id === id)) return missing();
+  const gallery = await readLiveRecord(env.CMS, slug);
+  if (!gallery?.published?.photos.some(photo => photo.id === id)) return missing();
 
   // Only this route reads the cache, after a fresh publication check.
   const cache = (globalThis.caches as CacheStorage & { default?: Cache } | undefined)?.default;
-  const cacheKey = new Request(new URL('/__gallery-cache/v1' + galleryPhotoUrl(slug, id, slot), url.origin));
+  const cacheKey = new Request(new URL('/__gallery-cache/v2/' + (gallery.generation ?? 'legacy') +
+    galleryPhotoUrl(slug, id, slot), url.origin));
   const hit = await cache?.match(cacheKey).catch(() => undefined);
   if (hit) {
     const headers = new Headers(hit.headers);
@@ -276,7 +338,7 @@ export async function serveGalleryPhoto(request: Request, env: GalleryEnv, ctx: 
     return new Response(request.method === 'HEAD' ? null : hit.body, { headers });
   }
 
-  const response = await photoResponse(env.CMS, slug, id, slot, request.method);
+  const response = await photoResponse(env.CMS, gallery, id, slot, request.method);
   if (cache && request.method === 'GET' && response.ok) {
     const copy = response.clone();
     const headers = new Headers(copy.headers);
@@ -290,9 +352,9 @@ export async function serveDraftGalleryPhoto(request: Request, bucket: R2Bucket)
   const params = new URL(request.url).searchParams;
   const slug = params.get('slug');
   const id = params.get('id');
-  const draft = validSlug(slug) ? (await readRecord(bucket, slug))?.record.draft : null;
-  if (request.method !== 'GET' || !slug || !id || !draft?.photos.some(photo => photo.id === id)) {
+  const gallery = await readLiveRecord(bucket, slug);
+  if (request.method !== 'GET' || !id || !gallery?.draft.photos.some(photo => photo.id === id)) {
     return new Response(null, { status: 404, headers: NO_STORE });
   }
-  return photoResponse(bucket, slug, id, 'thumb', request.method);
+  return photoResponse(bucket, gallery, id, 'thumb', request.method);
 }
