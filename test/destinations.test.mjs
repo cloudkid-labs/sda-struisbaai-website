@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import { signSession } from '../src/worker/auth.ts';
-import { ADD_LIMIT, ADDS_KEY, VERIFIED_KEY } from '../src/worker/destinations.ts';
+import { ADD_LIMIT, ADDS_KEY, VERIFIED_KEY, manageable } from '../src/worker/destinations.ts';
 import { withSettings, SETTINGS_KEY } from '../src/worker/settings.ts';
 import { r2Mock } from './r2Mock.mjs';
 
@@ -23,6 +23,11 @@ const ORIGIN = 'https://x';
 const D = 'sdatygerberg.co.za';
 const TOKEN = 'test-routing-token';
 const ACCOUNT = '0123456789abcdef0123456789abcdef';
+
+test('without a contact sender the destination loop guard still covers Struisbaai', () => {
+  assert.equal(manageable({}, 'welkom@sdastruisbaai.co.za'), false);
+  assert.equal(manageable({}, 'church-inbox@example.co.za'), true);
+});
 
 const env = (over = {}) => ({
   SESSION_SECRET: SECRET,

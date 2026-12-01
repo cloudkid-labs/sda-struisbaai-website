@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
-import { boardCopy, FROM_ADDRESSES, type BoardCopy } from '../../data/boardCopy';
+import { boardCopy, type BoardCopy } from '../../data/boardCopy';
+import { BOARD_MAIL_ADDRESS } from '../../lib/mailSettings';
 import { awaitingAnswer, isUnread } from '../../lib/mailUnread';
 
 type Phase = 'loading' | 'signed-out' | 'ready';
@@ -17,13 +18,12 @@ type ThreadSummary = {
   phone: string | null;
   lang: string;
   subject?: string;
-  replyFrom?: string;
   replies: ThreadReply[];
   trashedAt?: string;
   readAt?: string;
 };
 /** `replyAs`: the address the Worker will answer from (replyAddressFor). */
-type Thread = ThreadSummary & { message: string; replyAs?: string };
+type Thread = ThreadSummary & { message: string; replyAs: string };
 type SentSummary = {
   id: string;
   at: string;
@@ -185,7 +185,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<SendOutcome | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [from, setFrom] = useState(FROM_ADDRESSES[0]);
+  const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -363,9 +363,9 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
         const data = (await res.json()) as { email?: string; admin?: boolean; allowedFrom?: string[] };
         setEmail(data.email ?? '');
         setIsAdmin(data.admin === true);
-        const allowed = Array.isArray(data.allowedFrom) ? data.allowedFrom : FROM_ADDRESSES;
+        const allowed = Array.isArray(data.allowedFrom) ? data.allowedFrom : [];
         setAllowedSenders(allowed);
-        if (allowed.length > 0 && !allowed.includes(from)) setFrom(allowed[0]);
+        setFrom(allowed.includes(BOARD_MAIL_ADDRESS) ? BOARD_MAIL_ADDRESS : '');
         setPhase('ready');
         const params = new URLSearchParams(window.location.search);
         const msg = params.get('msg');
@@ -528,6 +528,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
+    if (!allowedSenders.includes(from)) return;
     setSending(true);
     setError(null);
     setSent(false);
@@ -735,10 +736,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                             </div>
                           )}
                           {openThread.email ? (
-                            // Replies go out as the topic's role address (see TOPIC_FROM in
-                            // src/worker/inbox.ts); a sender fenced to another address
-                            // gets the note instead of a form that would 403.
-                            (allowedSenders.length === 0 || allowedSenders.includes(openThread.replyAs ?? openThread.replyFrom ?? 'welkom@sdatygerberg.co.za')) ? (
+                            allowedSenders.includes(openThread.replyAs) ? (
                             <form onSubmit={sendReply} className="grid gap-3">
                               {replyError && (
                                 <p className="rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
@@ -1068,7 +1066,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                       <label className="grid gap-1.5">
                         <span className="text-[13px] font-bold text-navy">{t.fromLabel}</span>
                         <select value={from} onChange={(e) => setFrom(e.target.value)} className={inputClass}>
-                          {(allowedSenders.length > 0 ? allowedSenders : FROM_ADDRESSES).map((a) => (
+                          <option value="" disabled>{t.fromLabel}</option>
+                          {allowedSenders.map((a) => (
                             <option key={a} value={a}>
                               {a}
                             </option>
@@ -1082,15 +1081,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                           value={to}
                           onChange={(e) => setTo(e.target.value)}
                           placeholder={t.toPlaceholder}
-                          list={isAdmin ? 'board-mail-admin-recipients' : undefined}
                           className={inputClass}
                         />
-                        {isAdmin && (
-                          <datalist id="board-mail-admin-recipients">
-                            <option value="archive@sdatygerberg.co.za" />
-                            <option value="rainier@sdatygerberg.co.za" />
-                          </datalist>
-                        )}
                         <span className="text-[13px] text-slate">{t.toHint}</span>
                       </label>
                       <label className="grid gap-1.5">
@@ -1117,7 +1109,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                       </label>
                       <button
                         type="submit"
-                        disabled={sending}
+                        disabled={sending || !from}
                         className="inline-flex items-center justify-center gap-2 rounded-pill bg-navy px-6 py-3 text-[14px] font-bold text-white transition-colors hover:bg-ink disabled:opacity-60"
                       >
                         {sending ? t.submitting : t.submit}

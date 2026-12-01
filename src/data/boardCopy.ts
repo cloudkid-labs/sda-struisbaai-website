@@ -101,13 +101,6 @@ export type BoardCopy = {
   errNetwork: string;
 };
 
-export const FROM_ADDRESSES = [
-  'welkom@sdatygerberg.co.za',
-  'klerk@sdatygerberg.co.za',
-  'tesourier@sdatygerberg.co.za',
-  'kerk@sdatygerberg.co.za',
-];
-
 export const boardCopy: Record<Lang, BoardCopy> = {
   af: {
     pageTitle: 'Lede-area · Tygerberg SDA Kerk',

@@ -60,9 +60,13 @@ export const MAX_MEMBERS = 50;
 export const MAX_ROUTES = 50;
 export const MAX_NOTIFY = 10;
 
+const CHURCH_MAIL_DOMAIN = 'sdastruisbaai.co.za';
+export const BOARD_MAIL_ADDRESS = `welkom@${CHURCH_MAIL_DOMAIN}`;
+
 const EMAIL = /^[^\s@,;=<>"]+@[^\s@,;=<>"]+\.[^\s@,;=<>"]+$/;
 export const normEmail = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 export const isEmail = (v: string) => v.length <= 254 && EMAIL.test(v);
+export const churchMailDomain = (contactFrom?: string) => normEmail(contactFrom).split('@')[1] || CHURCH_MAIL_DOMAIN;
 
 type Result = { ok: true; value: MailSettings } | { ok: false; errors: string[] };
 

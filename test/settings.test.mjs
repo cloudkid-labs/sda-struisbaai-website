@@ -90,6 +90,15 @@ describe('validateSettings', () => {
 });
 
 describe('settings from config, and laid over it', () => {
+  test('absent mail config keeps the Struisbaai domain without granting senders or destinations', () => {
+    const options = settingsOptions({});
+    assert.equal(options.domain, 'sdastruisbaai.co.za');
+    assert.deepEqual(options.senders, []);
+    assert.deepEqual(options.routeDestinations, []);
+    assert.equal(options.forwardTo, '');
+    assert.equal(options.archive, '');
+  });
+
   test('before any save, the tab shows exactly what the vars say', () => {
     assert.deepEqual(settingsFromConfig(env()), {
       members: [

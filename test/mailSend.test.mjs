@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import { handleMailSend } from '../src/worker/mailSend.ts';
 import { signSession } from '../src/worker/auth.ts';
@@ -9,13 +10,14 @@ import { signSession } from '../src/worker/auth.ts';
  */
 
 const SECRET = 'test-session-secret';
-const FROM = 'welkom@sdatygerberg.co.za';
+const FROM = 'welkom@sdastruisbaai.co.za';
+const OTHER_FROM = 'tesourier@sdastruisbaai.co.za';
 
 const env = (over = {}) => ({
   SESSION_SECRET: SECRET,
   BOARD_ALLOWED_EMAILS: 'boss@example.co.za',
   BREVO_API_KEY: 'test-brevo-key',
-  MAIL_SEND_FROM: `${FROM},klerk@sdatygerberg.co.za,tesourier@sdatygerberg.co.za,kerk@sdatygerberg.co.za`,
+  MAIL_SEND_FROM: `${FROM},${OTHER_FROM}`,
   ...over,
 });
 
@@ -83,6 +85,10 @@ describe('handleMailSend transport guards', () => {
     const noCookie = await handleMailSend(post(goodBody()), env());
     assert.equal(noCookie.status, 401);
     assert.equal((await noCookie.json()).outcome, 'unauthorised');
+    const session = await signSession('boss@example.co.za', SECRET);
+    const noSender = await handleMailSend(post(goodBody(), { cookie: session }), env({ MAIL_SEND_FROM: undefined }));
+    assert.equal(noSender.status, 503);
+    assert.equal((await noSender.json()).outcome, 'not-configured');
     assert.equal(brevoCalls.length, 0);
   });
 
@@ -136,7 +142,7 @@ describe('handleMailSend validation', () => {
 });
 
 describe('handleMailSend delivery', () => {
-  test('success posts the Brevo shape with replyTo and archive BCC, and no footer', async () => {
+  test('only the chosen recipients receive the message, with Struisbaai From and Reply-To', async () => {
     mockBrevo();
     const session = await signSession('boss@example.co.za', SECRET);
     const res = await handleMailSend(post(goodBody(), { cookie: session }), env());
@@ -146,7 +152,8 @@ describe('handleMailSend delivery', () => {
     assert.equal(sent.sender.email, FROM);
     assert.deepEqual(sent.to, [{ email: 'friend@example.co.za' }]);
     assert.equal(sent.replyTo.email, FROM);
-    assert.deepEqual(sent.bcc, [{ email: 'archive@sdatygerberg.co.za' }]);
+    assert.ok(!('bcc' in sent));
+    assert.doesNotMatch(JSON.stringify(sent), /sdatygerberg\.co\.za/i);
     assert.ok(!/Gestuur deur/.test(sent.textContent));
     // HTML alternative: the message escaped, then the church signature.
     assert.ok(sent.htmlContent.includes('Hallo, hier is die inligting.'));
@@ -210,16 +217,25 @@ describe('handleMailSend delivery', () => {
 
   test('a fenced sender is 403 outside their address, sent inside it', async () => {
     mockBrevo();
-    const fenced = { BOARD_SEND_AS: 'boss@example.co.za=tesourier@sdatygerberg.co.za' };
+    const fenced = { BOARD_SEND_AS: `boss@example.co.za=${OTHER_FROM}` };
     const session = await signSession('boss@example.co.za', SECRET);
     const denied = await handleMailSend(post(goodBody(), { cookie: session }), env(fenced));
     assert.equal(denied.status, 403);
     assert.equal((await denied.json()).outcome, 'not-allowed');
     assert.equal(brevoCalls.length, 0);
     const allowed = await handleMailSend(
-      post(goodBody({ from: 'tesourier@sdatygerberg.co.za' }), { cookie: session }),
+      post(goodBody({ from: OTHER_FROM }), { cookie: session }),
       env(fenced),
     );
     assert.equal((await allowed.json()).outcome, 'sent');
+    assert.equal(brevoCalls[0].body.sender.email, OTHER_FROM);
+    assert.equal(brevoCalls[0].body.replyTo.email, OTHER_FROM);
   });
+});
+
+test('Board Mail UI does not embed third-party recipient or sender suggestions', () => {
+  for (const file of ['components/react/BoardMail.tsx', 'data/boardCopy.ts']) {
+    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /@sdatygerberg\.co\.za/i, file);
+  }
 });

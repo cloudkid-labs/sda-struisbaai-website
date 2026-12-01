@@ -9,6 +9,8 @@ import { isUnread, awaitingAnswer } from '../src/lib/mailUnread.ts';import { sig
  */
 
 const SECRET = 'test-session-secret';
+const BOARD_FROM = 'welkom@sdastruisbaai.co.za';
+const OTHER_FROM = 'tesourier@sdastruisbaai.co.za';
 
 function r2(seed = {}) {
   const store = new Map(Object.entries(seed));
@@ -62,7 +64,7 @@ const env = (bucket, over = {}) => ({
   BOARD_ALLOWED_EMAILS: 'boss@example.co.za,pa@example.co.za',
   BOARD_ADMIN_EMAILS: 'boss@example.co.za',
   BREVO_API_KEY: 'test-brevo-key',
-  MAIL_SEND_FROM: 'welkom@sdatygerberg.co.za,klerk@sdatygerberg.co.za,tesourier@sdatygerberg.co.za,kerk@sdatygerberg.co.za',
+  MAIL_SEND_FROM: `${BOARD_FROM},${OTHER_FROM},klerk@sdastruisbaai.co.za,kerk@sdastruisbaai.co.za`,
   SUBMISSIONS: bucket,
   ...over,
 });
@@ -160,12 +162,16 @@ describe('handleInboxReply', () => {
     const session = await signSession('boss@example.co.za', SECRET);
     const res = await handleInboxReply(post({ id: 'abc-1', body: 'Dankie vir jou boodskap.' }, session), env(bucket));
     assert.equal(res.status, 200);
-    assert.equal(brevoCalls[0].body.sender.email, 'welkom@sdatygerberg.co.za');
-    assert.deepEqual(brevoCalls[0].body.to, [{ email: 'jan@example.co.za' }]);
-    assert.ok(brevoCalls[0].body.htmlContent.includes('Dankie vir jou boodskap.'));
-    assert.ok(brevoCalls[0].body.htmlContent.includes('mailto:welkom@sdatygerberg.co.za'));
-    assert.ok(brevoCalls[0].body.htmlContent.includes('src="https://sdastruisbaai.co.za/oauth-logo.png"'));
-    assert.ok(!('attachment' in brevoCalls[0].body));
+    const sent = brevoCalls[0].body;
+    assert.equal(sent.sender.email, BOARD_FROM);
+    assert.equal(sent.replyTo.email, BOARD_FROM);
+    assert.deepEqual(sent.to, [{ email: 'jan@example.co.za' }]);
+    assert.ok(!('bcc' in sent));
+    assert.doesNotMatch(JSON.stringify(sent), /tygerberg/i);
+    assert.ok(sent.htmlContent.includes('Dankie vir jou boodskap.'));
+    assert.ok(sent.htmlContent.includes(`mailto:${BOARD_FROM}`));
+    assert.ok(sent.htmlContent.includes('src="https://sdastruisbaai.co.za/oauth-logo.png"'));
+    assert.ok(!('attachment' in sent));
     const updated = JSON.parse(store.get(key));
     assert.equal(updated.replies.length, 1);
     assert.equal(updated.replies[0].by, 'boss@example.co.za');
@@ -195,10 +201,33 @@ describe('handleInboxReply', () => {
     const session = await signSession('boss@example.co.za', SECRET);
     const res = await handleInboxReply(
       post({ id: 'abc-1', body: 'Hi' }, session),
-      env(bucket, { BOARD_ADMIN_EMAILS: '', BOARD_SEND_AS: 'boss@example.co.za=kerk@sdatygerberg.co.za' }),
+      env(bucket, { BOARD_ADMIN_EMAILS: '', BOARD_SEND_AS: `boss@example.co.za=${OTHER_FROM}` }),
     );
     assert.equal(res.status, 404);
     assert.equal(brevoCalls.length, 0);
+  });
+
+  test('without the board sender configured a default reply fails closed', async () => {
+    mockBrevo();
+    const { bucket } = r2({ [key]: JSON.stringify(item()) });
+    const session = await signSession('boss@example.co.za', SECRET);
+    const res = await handleInboxReply(post({ id: 'abc-1', body: 'Hi' }, session), env(bucket, { MAIL_SEND_FROM: OTHER_FROM }));
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).outcome, 'not-configured');
+    assert.equal(brevoCalls.length, 0);
+  });
+
+  test('a configured thread sender is kept when the member is authorised to use it', async () => {
+    mockBrevo();
+    const { bucket } = r2({ [key]: JSON.stringify(item({ replyFrom: ` ${OTHER_FROM.toUpperCase()} ` })) });
+    const session = await signSession('pa@example.co.za', SECRET);
+    const e = env(bucket, { BOARD_SEND_AS: `pa@example.co.za=${OTHER_FROM}` });
+    const opened = (await (await handleInboxMessage(get('/api/mail/message?id=abc-1', session), e)).json()).item;
+    assert.equal(opened.replyAs, OTHER_FROM);
+    const res = await handleInboxReply(post({ id: 'abc-1', body: 'Hi' }, session), e);
+    assert.equal(res.status, 200);
+    assert.equal(brevoCalls[0].body.sender.email, OTHER_FROM);
+    assert.equal(brevoCalls[0].body.replyTo.email, OTHER_FROM);
   });
 });
 
@@ -251,7 +280,7 @@ describe('handleInboxTrash', () => {
     id: 'abc123',
     at: '2026-10-27T10:00:00.000Z',
     by: 'boss@example.co.za',
-    from: 'welkom@sdatygerberg.co.za',
+    from: BOARD_FROM,
     to: ['friend@example.co.za'],
     subject: 'Sondag se diens',
     body: 'Hallo daar',
@@ -320,7 +349,7 @@ describe('handleInboxSent', () => {
     id: 'abc123',
     at: '2026-10-27T10:00:00.000Z',
     by: 'boss@example.co.za',
-    from: 'welkom@sdatygerberg.co.za',
+    from: BOARD_FROM,
     to: ['friend@example.co.za'],
     subject: 'Sondag se diens',
     body: 'Hallo daar',
@@ -410,15 +439,15 @@ describe('read state', () => {
 });
 
 describe('admins can always reply', () => {
-  test('a thread whose own address is not a configured sender is answered from the role address', async () => {
+  test('a Bible study thread with a stale Tygerberg address is answered from Struisbaai', async () => {
     mockBrevo();
-    const { bucket } = r2({ [key]: JSON.stringify(item({ replyFrom: 'sanet@example.co.za' })) });
+    const { bucket } = r2({ [key]: JSON.stringify(item({ topic: 'bible-study', replyFrom: 'welkom@sdatygerberg.co.za' })) });
     const session = await signSession('boss@example.co.za', SECRET);
     const opened = (await (await handleInboxMessage(get('/api/mail/message?id=abc-1', session), env(bucket))).json()).item;
-    assert.equal(opened.replyAs, 'welkom@sdatygerberg.co.za');
+    assert.equal(opened.replyAs, BOARD_FROM);
     const res = await handleInboxReply(post({ id: 'abc-1', body: 'Dankie.' }, session), env(bucket));
     assert.equal(res.status, 200);
-    assert.equal(brevoCalls[0].body.sender.email, 'welkom@sdatygerberg.co.za');
+    assert.equal(brevoCalls[0].body.sender.email, BOARD_FROM);
   });
 });
 
@@ -430,10 +459,10 @@ describe('threads: the board replies, the visitor answers by email', () => {
     await handleInboxReply(post({ id: 'abc-1', body: 'Welkom!' }, session), env(bucket));
     const sent = JSON.parse(store.get(key)).replies[0];
     assert.equal(sent.messageId, '<m1@smtp-relay.mailin.fr>');
-    assert.equal(brevoCalls[0].body.subject, 'Re: Jou boodskap aan Tygerberg SDA');
+    assert.equal(brevoCalls[0].body.subject, 'Re: Jou boodskap aan Struisbaai SDA');
 
     const id = await fileInboundAnswer(bucket, {
-      sender: 'Jan@Example.co.za', subject: 'Re: Jou boodskap aan Tygerberg SDA', text: 'Baie dankie!',
+      sender: 'Jan@Example.co.za', subject: 'Re: Jou boodskap aan Struisbaai SDA', text: 'Baie dankie!',
       messageId: '<a1@example.co.za>', inReplyTo: '<m1@smtp-relay.mailin.fr>',
     });
     assert.equal(id, 'abc-1');
@@ -454,16 +483,16 @@ describe('threads: the board replies, the visitor answers by email', () => {
   test('without the header, the visitor address and our subject still find the thread', async () => {
     const answered = item({ replies: [{ by: 'boss@example.co.za', at: '2026-10-26T10:00:00.000Z' }] });
     const { bucket, store } = r2({ [key]: JSON.stringify(answered) });
-    assert.equal(await fileInboundAnswer(bucket, { sender: 'jan@example.co.za', subject: 'RE: Jou boodskap aan Tygerberg SDA', text: 'Ja' }), 'abc-1');
+    assert.equal(await fileInboundAnswer(bucket, { sender: 'jan@example.co.za', subject: 'RE: Jou boodskap aan Struisbaai SDA', text: 'Ja' }), 'abc-1');
     assert.equal(JSON.parse(store.get(key)).replies.length, 2);
   });
 
   test('anything else is not filed: a thread we never answered, another sender, another subject', async () => {
     const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
-    assert.equal(await fileInboundAnswer(bucket, { sender: 'jan@example.co.za', subject: 'Re: Jou boodskap aan Tygerberg SDA', text: 'x' }), null);
+    assert.equal(await fileInboundAnswer(bucket, { sender: 'jan@example.co.za', subject: 'Re: Jou boodskap aan Struisbaai SDA', text: 'x' }), null);
     const answered = item({ replies: [{ by: 'boss@example.co.za', at: '2026-10-26T10:00:00.000Z' }] });
     store.set(key, JSON.stringify(answered));
-    assert.equal(await fileInboundAnswer(bucket, { sender: 'other@example.co.za', subject: 'Re: Jou boodskap aan Tygerberg SDA', text: 'x' }), null);
+    assert.equal(await fileInboundAnswer(bucket, { sender: 'other@example.co.za', subject: 'Re: Jou boodskap aan Struisbaai SDA', text: 'x' }), null);
     assert.equal(await fileInboundAnswer(bucket, { sender: 'jan@example.co.za', subject: 'Laura verslag', text: 'x' }), null);
   });
 
@@ -479,13 +508,13 @@ describe('each member sees only the mail of addresses they may send as', () => {
   const sentKey = (id, from) => [`sent/2026/11/01/2026-11-01T10:00:00.000Z-${id}.json`, JSON.stringify({ id, at: '2026-11-01T10:00:00.000Z', by: 'x@example.co.za', from, to: ['v@example.co.za'], subject: 's', body: 'b', kind: 'compose', threadId: null })];
   const fenced = {
     BOARD_ADMIN_EMAILS: 'boss@example.co.za',
-    BOARD_SEND_AS: 'pa@example.co.za=tesourier@sdatygerberg.co.za,welkom@sdatygerberg.co.za;kerk@example.co.za=kerk@sdatygerberg.co.za',
+    BOARD_SEND_AS: `pa@example.co.za=${OTHER_FROM},${BOARD_FROM};kerk@example.co.za=kerk@sdastruisbaai.co.za`,
     BOARD_ALLOWED_EMAILS: 'boss@example.co.za,pa@example.co.za,kerk@example.co.za',
   };
   const seed = () =>
     r2({
       [key]: JSON.stringify(item()),
-      ...Object.fromEntries([sentKey('s-welkom', 'welkom@sdatygerberg.co.za'), sentKey('s-klerk', 'klerk@sdatygerberg.co.za'), sentKey('s-tes', 'tesourier@sdatygerberg.co.za')]),
+      ...Object.fromEntries([sentKey('s-welkom', BOARD_FROM), sentKey('s-klerk', 'klerk@sdastruisbaai.co.za'), sentKey('s-tes', OTHER_FROM)]),
     }).bucket;
 
   test('inbox: website enquiries (answered as welkom@) only for members who may send as welkom@', async () => {

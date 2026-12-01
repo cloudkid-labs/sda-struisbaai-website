@@ -2,6 +2,7 @@
 
 import { verifySession, isAdmin, isAdminOnlyEmail, isSuperAdmin, allowedFrom, senders, type AuthEnv } from './auth';
 import { sendViaBrevoWithId, storeSent, type MailSendEnv, type SentItem } from './mailSend';
+import { BOARD_MAIL_ADDRESS } from '../lib/mailSettings';
 import { isUnread, isWebsiteThread } from '../lib/mailUnread';
 import { mailHtml, LOGO_REMOTE_URL } from './signature';
 
@@ -34,28 +35,22 @@ export type Submission = {
   readBy?: string;
 };
 
-/** Visitor-facing enquiries always answer as the public role address. */
-const TOPIC_FROM: Record<string, string> = {
-  connect: 'welkom@sdatygerberg.co.za',
-  'bible-study': 'welkom@sdatygerberg.co.za',
-};
-
 /** The subject every reply on a thread carries, so the visitor's mail app threads it. */
 const TOPIC_SUBJECT: Record<string, string> = {
-  connect: 'Jou boodskap aan Tygerberg SDA',
+  connect: 'Jou boodskap aan Struisbaai SDA',
   'bible-study': 'Bybelstudie-versoek',
 };
 
 /**
  * The address a thread is answered from: its own, when that is one the
- * Worker can send as, else the topic's role address. A stored address that
+ * Worker can send as, else the board's role address. A stored address that
  * is not a configured sender would otherwise block every reply, an
  * administrator's included.
  */
-export function replyAddressFor(env: InboxEnv, item: Pick<Submission, 'replyFrom' | 'topic'>): string {
+function replyAddressFor(env: InboxEnv, item: Pick<Submission, 'replyFrom'>): string {
   const own = item.replyFrom?.trim().toLowerCase();
   if (own && senders(env).has(own)) return own;
-  return TOPIC_FROM[item.topic] ?? 'welkom@sdatygerberg.co.za';
+  return BOARD_MAIL_ADDRESS;
 }
 
 /**

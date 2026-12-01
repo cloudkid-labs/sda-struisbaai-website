@@ -54,11 +54,6 @@ export async function storeSent(
   }
 }
 
-const ARCHIVE_BCC = 'archive@sdatygerberg.co.za';
-// shortcut: single literal instead of a third env name; if the archive ever
-// moves, promote this to MAIL_SEND_BCC and pin it in the routing doc + test.
-// (archive@ files into R2 under the 7-year retention, C-65.)
-
 export type MailSendOutcome = 'sent' | 'invalid' | 'unauthorised' | 'not-allowed' | 'not-configured' | 'send-error';
 
 /** Deliberately loose, same as contact.ts — replying proves deliverability. */
@@ -128,12 +123,7 @@ export async function sendViaBrevoWithId(
       body: JSON.stringify({
         sender: { email: from },
         to: to.map((email) => ({ email })),
-        // Replies return through Email Routing to the church inbox.
         replyTo: { email: from },
-        // Do not duplicate a recipient when an admin sends directly to archive@.
-        bcc: to.some((email) => email.trim().toLowerCase() === ARCHIVE_BCC)
-          ? undefined
-          : [{ email: ARCHIVE_BCC }],
         subject,
         textContent: text,
         htmlContent: html,
@@ -245,7 +235,7 @@ export async function handleMailSend(request: Request, env: MailSendEnv): Promis
   const cleanSubject = headerSafe(subject, MAX_SUBJECT);
   const cleanTo = [...new Set(to.map((a) => a.toLowerCase()))];
   // The body goes out exactly as written — no attribution footer. Who sent
-  // what stays in the Worker logs and the R2 archive, never in the message.
+  // what stays in the Worker logs and the Sent record, never in the message.
   // The HTML alternative carries the church signature with the hosted logo:
   // Brevo's attachment schema has no contentId, so a cid: reference can never
   // resolve — the remote URL renders through every major inbox's image proxy.
