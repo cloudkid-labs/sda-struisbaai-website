@@ -473,8 +473,8 @@ for (const [mode, invariant] of [
   });
 }
 
-for (const failure of ['record PUT', 'retry read']) {
-  test(`upload cleans late retired assets when the ${failure} throws`, async () => {
+for (const [failure, confirmed] of [['record PUT', true], ['retry read', true], ['retry read', false]]) {
+  test(`upload ${confirmed ? 'cleans retired assets and conflicts' : 'returns 503 without cleanup if retirement is unknown'} when the ${failure} throws`, async () => {
     const f = await fixture();
     const old = await record(await create(f));
     const gate = pauseNext(f.bucket, 'put', key => key.endsWith('/original'));
@@ -486,16 +486,21 @@ for (const failure of ['record PUT', 'retry read']) {
     const expectedKeys = assetKeys(f.bucket);
     const method = failure === 'record PUT' ? 'put' : 'get';
     const original = f.bucket[method];
+    let faults = confirmed ? 1 : 2;
     f.bucket[method] = async (key, ...args) => {
       if (key !== recordKey) return original(key, ...args);
-      f.bucket[method] = original;
+      if (--faults === 0) f.bucket[method] = original;
       throw new Error('test ' + failure + ' unavailable');
     };
     gate.release();
     const failed = await uploading;
-    assert.equal(failed.status, 503);
+    assert.equal(failed.status, confirmed ? 409 : 503);
+    assert.equal((await failed.json()).outcome, confirmed ? 'conflict' : 'storage-unavailable');
     assert.equal(failed.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(assetKeys(f.bucket), expectedKeys, 'no original or renditions from the old generation survive');
+    const keys = assetKeys(f.bucket);
+    assert.deepEqual(keys.filter(key => !expectedKeys.includes(key)).map(key => key.split('/').at(-1)),
+      confirmed ? [] : ['full.webp', 'original', 'thumb.webp']);
+    assert.ok(expectedKeys.every(key => keys.includes(key)));
     assert.deepEqual(await record(await f.admin('GET')), successor);
   });
 }

@@ -227,7 +227,7 @@ async function upload(request: Request, env: GalleryEnv, bucket: R2Bucket, curre
     }
   } catch (error) {
     console.error('gallery: upload record merge failed', error);
-    await verifyAndCleanupRetired();
+    if (await verifyAndCleanupRetired()) return conflict();
     return json({ ok: false, outcome: 'storage-unavailable' }, 503);
   }
   await cleanupIfRetired(latest);

@@ -150,23 +150,22 @@ export function CmsGalleries() {
     return !!record && !!slugs && !uploadGate.current.busy && !uploadGate.current.stale;
   }
 
-  function abortIfStale(error: unknown) {
-    const reason = message(error);
-    if (reason !== 'conflict' && reason !== 'not-found') return;
-    latchUploadStale(true);
-    setUploads(previous => previous.map(item => item.status !== 'ready'
-      ? { ...item, status: 'failed', error: 'conflict' } : item));
-    throw new Error('conflict');
+  function mutate(url: string, init: RequestInit) {
+    return call(url, init).catch(error => {
+      const reason = message(error);
+      if (reason !== 'conflict' && reason !== 'not-found') throw error;
+      latchUploadStale(true);
+      setUploads(previous => previous.map(item => item.status !== 'ready'
+        ? { ...item, status: 'failed', error: 'conflict' } : item));
+      throw new Error('conflict');
+    });
   }
 
   async function save() {
     if (record && JSON.stringify(draft) === JSON.stringify(record.draft)) return record;
-    const { gallery } = await call(endpoint(slug), {
+    const { gallery } = await mutate(endpoint(slug), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ rev: record?.rev ?? 0, draft }),
-    }).catch(error => {
-      abortIfStale(error);
-      throw error;
     });
     if (!gallery) throw new Error('failed');
     load(gallery);
@@ -179,7 +178,7 @@ export function CmsGalleries() {
     return run(async () => {
       const base = action === 'publish' ? await save() : record;
       if (!base) return;
-      const { gallery } = await call(endpoint(base.slug), {
+      const { gallery } = await mutate(endpoint(base.slug), {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rev: base.rev, action }),
       });
@@ -193,7 +192,7 @@ export function CmsGalleries() {
   function removeGallery() {
     return run(async () => {
       if (!record) return;
-      await call(endpoint(record.slug), {
+      await mutate(endpoint(record.slug), {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rev: record.rev, action: 'delete' }),
       });
@@ -221,13 +220,13 @@ export function CmsGalleries() {
         };
         mark('working');
         try {
-          const { gallery } = await call(endpoint(saved.slug) + '&rev=' + saved.rev, { method: 'POST', body: upload.file });
+          const { gallery } = await mutate(endpoint(saved.slug) + '&rev=' + saved.rev, { method: 'POST', body: upload.file });
           if (!gallery) throw new Error('failed');
           saved = gallery;
           load(gallery);
           mark('ready');
         } catch (e) {
-          abortIfStale(e);
+          if (uploadGate.current.stale) throw e;
           mark('failed', message(e));
         }
       }
