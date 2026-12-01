@@ -92,6 +92,49 @@ const record = async response => {
   return (await response.json()).gallery;
 };
 
+test('gallery pause blocks writes before body or storage, while reads and other routes still work', async () => {
+  const f = await fixture();
+  const created = await record(await f.admin('PUT', { rev: 0, draft: f.draft }));
+  const uploaded = await record(await f.admin('POST', jpeg(1)));
+  const edited = { ...uploaded.draft, photos: uploaded.draft.photos.map(photo => ({
+    ...photo, alt: { af: 'Foto', en: 'Photo' },
+  })) };
+  const saved = await record(await f.admin('PUT', { rev: uploaded.rev, draft: edited }));
+  await record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
+  assert.equal(created.rev, 1);
+  f.env.GALLERY_WRITES_PAUSED = 'on';
+  assert.equal((await f.admin('GET', undefined, '/api/cms/galleries')).status, 200);
+  assert.match(await (await f.call('GET', '/gallery/' + slug + '/')).text(), /Jeugsabbat/);
+  assert.equal((await f.call('GET', '/media/gallery/' + slug + '/' + edited.cover + '/thumb.webp')).status, 200);
+  assert.equal((await f.call('GET', '/api/cms/events', undefined, { auth: true })).status, 200);
+  assert.equal((await f.call('PUT', api, {})).status, 401);
+  assert.equal((await f.admin('DELETE', {})).status, 405);
+
+  const before = f.bucket.keys().map(key => [key, f.bucket.bytes(key).slice()]);
+  for (const method of ['PUT', 'PATCH', 'POST']) {
+    const cookie = '__Host-kerkraad=' + await signSession(editor, secret);
+    const request = new Request('https://alternate.example' + api, { method, headers: { cookie }, body: 'bad body' });
+    request.arrayBuffer = () => { throw new Error('body accessed'); };
+    const bucket = f.env.CMS;
+    f.env.CMS = new Proxy(bucket, { get(target, key) {
+      if (['get', 'head', 'list', 'put', 'delete'].includes(key)) throw new Error('bucket accessed');
+      return target[key];
+    } });
+    const response = await worker.fetch(request, f.env, { waitUntil() {} });
+    f.env.CMS = bucket;
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { ok: false, outcome: 'paused' });
+  }
+  assert.deepEqual(f.bucket.keys().map(key => [key, f.bucket.bytes(key)]), before);
+  for (const value of [undefined, 'off']) {
+    f.env.GALLERY_WRITES_PAUSED = value;
+    assert.equal((await f.admin('PUT', { rev: saved.rev + 1, draft: edited })).status, 200);
+    // Subsequent writes must use the revision returned by the previous save.
+    saved.rev++;
+  }
+});
+
 test('CMS upload, publish, draft changes and unpublish govern both HTML and cached pictures', async () => {
   const f = await fixture();
   assert.equal((await f.call('GET', api)).status, 401);

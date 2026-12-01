@@ -13,6 +13,9 @@ const config = JSON.parse(
 describe('Struisbaai deployment isolation', () => {
   test('the default Worker is bound to the Struisbaai production domain', () => {
     assert.equal(config.name, 'struisbaai-sda-website');
+    assert.equal(config.workers_dev, false);
+    assert.equal(config.preview_urls, false);
+    assert.equal(config.vars.GALLERY_WRITES_PAUSED, 'on');
     assert.deepEqual(config.routes, [{ pattern: 'sdastruisbaai.co.za', custom_domain: true }]);
     assert.ok(!('send_email' in config));
     assert.deepEqual(config.r2_buckets, [{ binding: 'CMS', bucket_name: 'struisbaai-cms' }]);
@@ -27,6 +30,7 @@ describe('Struisbaai deployment isolation', () => {
 
   test('devtest uses a dedicated Struisbaai CMS bucket and no mail binding', () => {
     const devtest = config.env.devtest;
+    assert.ok(!('GALLERY_WRITES_PAUSED' in devtest.vars));
     assert.equal(devtest.name, 'struisbaai-sda-website-devtest');
     assert.ok(devtest.routes.some((r) => r.pattern === 'struisbaai-sda.cloudkid.link' && r.custom_domain));
     assert.ok(!('send_email' in devtest));
