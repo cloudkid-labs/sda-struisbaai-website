@@ -77,6 +77,7 @@ async function updateThread(
 
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_LIST = 100;
+const MAX_SENT = 1000;
 const MAX_REPLY_CHARS = 10_000;
 
 function json(body: unknown, status: number): Response {
@@ -115,36 +116,35 @@ function canSeeSent(env: InboxEnv, sessionEmail: string, item: SentItem): boolea
   return allowedFrom(env, sessionEmail).includes((item.from ?? '').trim().toLowerCase());
 }
 
-/**
- * R2 keys carry an ISO timestamp prefix, so the stable thread id is the
- * suffix. One lookup for message, reply and delete — three copies already
- * disagreed once.
- */
-async function findSubmissionKey(env: InboxEnv, id: string): Promise<string | null> {
-  if (!id || id.includes('/') || id.includes('..')) return null;
-  if (!env.SUBMISSIONS) return null;
-  const listed = await env.SUBMISSIONS.list({ prefix: 'submissions/', limit: 1000 });
-  return listed.objects.map((o) => o.key).find((k) => k.endsWith(`-${id}.json`)) ?? null;
+async function* mailKeys(bucket: R2Bucket, prefix: string) {
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    for (const { key } of page.objects) yield key;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
 }
 
-/**
- * Finds a stored item by id across both the inbox and sent prefixes — used by
- * trash and permanent delete so either kind of mail can be addressed by id.
- */
-async function findObjectKey(env: InboxEnv, id: string): Promise<string | null> {
-  if (!id || id.includes('/') || id.includes('..')) return null;
-  if (!env.SUBMISSIONS) return null;
-  for (const prefix of ['submissions/', 'sent/']) {
-    const listed = await env.SUBMISSIONS.list({ prefix, limit: 1000 });
-    const hit = listed.objects.map((o) => o.key).find((k) => k.endsWith(`-${id}.json`));
-    if (hit) return hit;
+/** R2 keys start with the date; the stable ID is the suffix. */
+async function findMailKey(bucket: R2Bucket, prefix: string, id: string, newest = false): Promise<string | null> {
+  let hit: string | null = null;
+  for await (const key of mailKeys(bucket, prefix)) {
+    if (!key.endsWith(`-${id}.json`)) continue;
+    if (!newest) return key;
+    hit = key;
   }
-  return null;
+  return hit;
+}
+
+/** Trash and permanent delete look in the Inbox first, then Sent. */
+async function findObjectKey(bucket: R2Bucket, id: string): Promise<string | null> {
+  return await findMailKey(bucket, 'submissions/', id) ?? findMailKey(bucket, 'sent/', id);
 }
 
 /**
  * Lists the newest submissions first. Keys sort oldest-first (ISO timestamp
- * prefix), so the Worker reverses after a bounded list — R2 has no desc.
+ * prefix), so keep a bounded tail of visible summaries before reversing.
+ * shortcut: scanning reads each object, index visibility when volume nears Worker limits.
  */
 export async function handleInboxList(request: Request, env: InboxEnv): Promise<Response> {
   const session = await verifySession(request, env);
@@ -156,11 +156,9 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
   }
   if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
 
-  const listed = await env.SUBMISSIONS.list({ limit: MAX_LIST, prefix: 'submissions/' });
-  const keys = listed.objects.map((o) => o.key).reverse();
   const trashedOnly = new URL(request.url).searchParams.get('trashed') === '1';
   const items: Omit<Submission, 'message'>[] = [];
-  for (const key of keys) {
+  for await (const key of mailKeys(env.SUBMISSIONS, 'submissions/')) {
     const obj = await env.SUBMISSIONS.get(key);
     if (!obj) continue;
     try {
@@ -171,6 +169,7 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
       // church's mailboxes and never listed here.
       if (!isWebsiteThread(s)) continue;
       if (!canSeeThread(env, session.email, s)) continue;
+      if (items.length === MAX_LIST) items.shift();
       items.push(summary);
     } catch {
       // A stray object is skipped, never fatal — the log says which key.
@@ -178,7 +177,7 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
     }
   }
   console.log(`inbox: list count=${items.length} trashed=${trashedOnly} by=${session.email}`);
-  return json({ ok: true, items }, 200);
+  return json({ ok: true, items: items.reverse() }, 200);
 }
 
 /**
@@ -206,7 +205,7 @@ export async function handleInboxTrash(request: Request, env: InboxEnv): Promise
   if (!id || id.includes('/') || id.includes('..')) {
     return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
   }
-  const key = await findObjectKey(env, id);
+  const key = await findObjectKey(env.SUBMISSIONS, id);
   if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
   const obj = await env.SUBMISSIONS.get(key);
   if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
@@ -228,12 +227,13 @@ export async function handleInboxMessage(request: Request, env: InboxEnv): Promi
   }
   if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
 
-  if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
-
   const id = str(new URL(request.url).searchParams.get('id'));
-  const key = await findSubmissionKey(env, id);
-  if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, !id || id.includes('/') || id.includes('..') ? 400 : 404);
-  const obj = await env.SUBMISSIONS!.get(key);
+  if (!id || id.includes('/') || id.includes('..')) {
+    return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
+  }
+  const key = await findMailKey(env.SUBMISSIONS, 'submissions/', id);
+  if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
+  const obj = await env.SUBMISSIONS.get(key);
   if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
   const item = (await obj.json()) as Submission;
   if (!isWebsiteThread(item) || !canSeeThread(env, session.email, item)) {
@@ -277,7 +277,7 @@ export async function handleInboxDelete(request: Request, env: InboxEnv): Promis
   if (!id || id.includes('/') || id.includes('..')) {
     return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
   }
-  const key = await findObjectKey(env, id);
+  const key = await findObjectKey(env.SUBMISSIONS, id);
   if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
   await env.SUBMISSIONS.delete(key);
   console.log(`inbox: deleted key=${key} by=${session.email}`);
@@ -287,8 +287,7 @@ export async function handleInboxDelete(request: Request, env: InboxEnv): Promis
 /**
  * GET /api/mail/sent — the Sent box. Without `id`, newest-first summaries
  * (bodies omitted); with `?id=`, the full stored item. Session-gated like the
- * inbox; every send is recorded by storeSent, so this is the complete
- * outbound history next to the inbox's inbound one.
+ * inbox; the list is capped at the newest visible records, like the inbox.
  */
 export async function handleInboxSent(request: Request, env: InboxEnv): Promise<Response> {
   const session = await verifySession(request, env);
@@ -301,14 +300,12 @@ export async function handleInboxSent(request: Request, env: InboxEnv): Promise<
   if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
 
   const id = str(new URL(request.url).searchParams.get('id'));
-  const listed = await env.SUBMISSIONS.list({ prefix: 'sent/', limit: 1000 });
-  const keys = listed.objects.map((o) => o.key).reverse();
   const trashedOnly = new URL(request.url).searchParams.get('trashed') === '1';
   if (id) {
     if (id.includes('/') || id.includes('..')) {
       return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
     }
-    const key = keys.find((k) => k.endsWith(`-${id}.json`));
+    const key = await findMailKey(env.SUBMISSIONS, 'sent/', id, true);
     if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
     const obj = await env.SUBMISSIONS.get(key);
     if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
@@ -319,19 +316,20 @@ export async function handleInboxSent(request: Request, env: InboxEnv): Promise<
     return json({ ok: true, item }, 200);
   }
   const items: Omit<SentItem, 'body'>[] = [];
-  for (const key of keys) {
+  for await (const key of mailKeys(env.SUBMISSIONS, 'sent/')) {
     const obj = await env.SUBMISSIONS.get(key);
     if (!obj) continue;
     try {
       const s = (await obj.json()) as SentItem;
       if (trashedOnly !== Boolean(s.trashedAt) || !canSeeSent(env, session.email, s)) continue;
       const { body: _omitted, ...summary } = s;
+      if (items.length === MAX_SENT) items.shift();
       items.push(summary);
     } catch {
       console.error(`inbox: unreadable sent object skipped key=${key}`);
     }
   }
-  return json({ ok: true, items }, 200);
+  return json({ ok: true, items: items.reverse() }, 200);
 }
 
 /**
@@ -387,7 +385,7 @@ export async function handleInboxReply(request: Request, env: InboxEnv): Promise
     return json({ ok: false, outcome: 'invalid', errors: !text ? ['body'] : ['id'] }, 400);
   }
 
-  const key = await findSubmissionKey(env, id);
+  const key = await findMailKey(env.SUBMISSIONS, 'submissions/', id);
   if (!key) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
   const obj = await env.SUBMISSIONS.get(key);
   if (!obj) return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
@@ -487,10 +485,9 @@ export async function fileInboundAnswer(bucket: R2Bucket, answer: InboundAnswer)
   const sender = answer.sender.trim().toLowerCase();
   const answers = ids(answer.inReplyTo, answer.references);
   const subject = answer.subject.toLowerCase();
-  const listed = await bucket.list({ prefix: 'submissions/', limit: 1000 });
   let byId: { key: string; id: string } | null = null;
   let bySender: { key: string; id: string; at: string } | null = null;
-  for (const { key } of listed.objects) {
+  for await (const key of mailKeys(bucket, 'submissions/')) {
     const obj = await bucket.get(key);
     if (!obj) continue;
     let item: Submission;

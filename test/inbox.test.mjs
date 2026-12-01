@@ -12,7 +12,7 @@ const SECRET = 'test-session-secret';
 const BOARD_FROM = 'welkom@sdastruisbaai.co.za';
 const OTHER_FROM = 'tesourier@sdastruisbaai.co.za';
 
-function r2(seed = {}) {
+function r2(seed = {}, pageSize = 1000) {
   const store = new Map(Object.entries(seed));
   // Each write gets a new etag, so conditional puts behave as R2's do.
   const etags = new Map([...store.keys()].map((k, i) => [k, `s${i}`]));
@@ -34,11 +34,13 @@ function r2(seed = {}) {
       async delete(key) {
         store.delete(key);
       },
-      async list({ prefix = '', limit = 1000 } = {}) {
-        return {
-          objects: [...store.keys()].filter((k) => k.startsWith(prefix)).slice(0, limit).map((key) => ({ key })),
-          truncated: false,
-        };
+      async list({ prefix = '', limit = 1000, cursor } = {}) {
+        const remaining = [...store.keys()].filter((k) => k.startsWith(prefix) && (!cursor || k > cursor)).sort();
+        const page = remaining.slice(0, Math.min(limit, pageSize));
+        const objects = page.map((key) => ({ key }));
+        return page.length < remaining.length
+          ? { objects, truncated: true, cursor: page.at(-1) }
+          : { objects, truncated: false };
       },
     },
   };
@@ -58,6 +60,14 @@ const item = (over = {}) => ({
 });
 
 const key = 'submissions/2026/10/25/2026-10-25T10:00:00.000Z-abc-1.json';
+
+function mailSeed(prefix, count, record) {
+  return Object.fromEntries(Array.from({ length: count }, (_, n) => {
+    const id = `mail-${n}`;
+    const at = new Date(Date.UTC(2026, 9, 25, 12, 0, n)).toISOString();
+    return [`${prefix}/2026/10/25/${at}-${id}.json`, JSON.stringify(record(id, at, n))];
+  }));
+}
 
 const env = (bucket, over = {}) => ({
   SESSION_SECRET: SECRET,
@@ -129,6 +139,27 @@ describe('handleInboxList', () => {
     assert.deepEqual(items.map((i) => i.id), ['abc-1', 'old']);
     assert.ok(!('message' in items[0]));
     assert.match(res.headers.get('cache-control') ?? '', /no-store/i);
+  });
+
+  test('returns the latest 100 visible threads even when R2 returns short pages', async () => {
+    const { bucket } = r2(mailSeed('submissions', 104, (id, submittedAt, n) => item({
+      id, submittedAt,
+      ...(n === 101 ? { replyFrom: OTHER_FROM } : {}),
+      ...(n === 102 ? { trashedAt: submittedAt } : {}),
+      ...(n === 103 ? { topic: 'email' } : {}),
+    })), 100);
+    const session = await signSession('pa@example.co.za', SECRET);
+    const e = env(bucket, { BOARD_SEND_AS: `pa@example.co.za=${BOARD_FROM}` });
+    const { items } = await (await handleInboxList(get('/api/mail/inbox', session), e)).json();
+    assert.deepEqual(items.map((i) => i.id), Array.from({ length: 100 }, (_, n) => `mail-${100 - n}`));
+    const trashed = await handleInboxList(get('/api/mail/inbox?trashed=1', session), e);
+    assert.deepEqual((await trashed.json()).items.map((i) => i.id), ['mail-102']);
+    assert.equal((await handleInboxMessage(get('/api/mail/message?id=mail-100', session), e)).status, 200);
+    assert.equal((await handleInboxMessage(get('/api/mail/message?id=mail-101', session), e)).status, 404);
+    mockBrevo();
+    assert.equal((await handleInboxReply(post({ id: 'mail-100', body: 'Dankie' }, session), e)).status, 200);
+    assert.equal((await handleInboxReply(post({ id: 'mail-101', body: 'Dankie' }, session), e)).status, 404);
+    assert.equal(brevoCalls.length, 1);
   });
 });
 
@@ -378,6 +409,29 @@ describe('handleInboxSent', () => {
     assert.equal((await one.json()).item.body, 'Hallo daar');
   });
 
+  test('lists the latest 1,000 visible sent records and handles IDs after the first page', async () => {
+    const archive = 'archive@example.co.za';
+    const { bucket } = r2(mailSeed('sent', 1003, (id, at, n) => sentItem({
+      id, at, from: n === 1001 ? OTHER_FROM : BOARD_FROM,
+      ...(n === 1002 ? { to: [archive] } : {}),
+    })));
+    const session = await signSession('pa@example.co.za', SECRET);
+    const e = env(bucket, { BOARD_SEND_AS: `pa@example.co.za=${BOARD_FROM}`, BOARD_ADMIN_ONLY_EMAILS: archive });
+    const { items } = await (await handleInboxSent(get('/api/mail/sent', session), e)).json();
+    assert.deepEqual(items.map((i) => i.id), Array.from({ length: 1000 }, (_, n) => `mail-${1000 - n}`));
+    assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000', session), e)).status, 200);
+    assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1001', session), e)).status, 404);
+    assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1002', session), e)).status, 404);
+
+    const admin = await signSession('boss@example.co.za', SECRET);
+    const change = (path, method) => new Request(get(path, admin), { method });
+    assert.equal((await handleInboxTrash(change('/api/mail/trash?id=mail-1000', 'PUT'), e)).status, 200);
+    assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000', session), e)).status, 404);
+    assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000&trashed=1', session), e)).status, 200);
+    assert.equal((await handleInboxDelete(change('/api/mail/message?id=mail-1000', 'DELETE'), e)).status, 200);
+    assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000&trashed=1', session), e)).status, 404);
+  });
+
   test('a reply files a sent record for the Sent box', async () => {
     mockBrevo();
     const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
@@ -452,6 +506,17 @@ describe('admins can always reply', () => {
 });
 
 describe('threads: the board replies, the visitor answers by email', () => {
+  test('inbound reply matching checks later pages before falling back to the sender', async () => {
+    const { bucket } = r2(mailSeed('submissions', 2, (id, submittedAt, n) => item({
+      id, submittedAt,
+      replies: [{ by: BOARD_FROM, at: submittedAt, messageId: `<reply-${n}@example.co.za>` }],
+    })), 1);
+    assert.equal(await fileInboundAnswer(bucket, {
+      sender: 'jan@example.co.za', subject: 'Re: Jou boodskap aan Struisbaai SDA', text: 'Dankie',
+      inReplyTo: '<reply-1@example.co.za>',
+    }), 'mail-1');
+  });
+
   test('the reply keeps the Message-ID Brevo gave it; the answer is filed under the thread', async () => {
     mockBrevo();
     const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
