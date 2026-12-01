@@ -10,6 +10,9 @@ const { default: worker } = await import('../src/worker/index.ts');
 const origin = 'https://church.test';
 const slug = 'youth-sabbath';
 const api = '/api/cms/galleries?slug=' + slug;
+const uploadApi = rev => api + '&rev=' + rev;
+const recordKey = 'galleries/records/' + slug + '.json';
+const assetKeys = bucket => bucket.keys().filter(key => !key.startsWith('galleries/records/') && !key.startsWith('audit/'));
 const secret = 'test-secret';
 const editor = 'editor@example.org';
 const shell = '<title>Fotogalery</title><link rel="canonical" href="https://church.test/gallery/">' +
@@ -73,17 +76,19 @@ async function fixture() {
     const headers = new Headers();
     if (auth) headers.set('cookie', cookie);
     if (body !== undefined) headers.set('origin', from);
-    if (body !== undefined && !(body instanceof Uint8Array)) {
+    const streaming = body instanceof ReadableStream;
+    if (body !== undefined && !streaming && !(body instanceof Uint8Array)) {
       headers.set('content-type', 'application/json');
       body = JSON.stringify(body);
     }
-    return worker.fetch(new Request(origin + path, { method, body, headers }), env, ctx);
+    return worker.fetch(new Request(origin + path, { method, body, headers, ...(streaming ? { duplex: 'half' } : {}) }), env, ctx);
   }
   const admin = (method, body, path = api) => call(method, path, body, { auth: true });
+  const upload = (rev, bytes) => admin('POST', bytes, uploadApi(rev));
   const draft = {
     title: { af: 'Jeugsabbat', en: 'Youth Sabbath' }, date: '2026-11-28', cover: '', photos: [],
   };
-  return { bucket, transforms, env, call, admin, draft, pending, cacheHits: () => cacheHits,
+  return { bucket, transforms, env, call, admin, upload, draft, pending, cacheHits: () => cacheHits,
     fail: value => { failTransform = value; } };
 }
 
@@ -95,12 +100,12 @@ const record = async response => {
 test('gallery pause blocks writes before body or storage, while reads and other routes still work', async () => {
   const f = await fixture();
   const created = await record(await f.admin('PUT', { rev: 0, draft: f.draft }));
-  const uploaded = await record(await f.admin('POST', jpeg(1)));
+  const uploaded = await record(await f.upload(created.rev, jpeg(1)));
   const edited = { ...uploaded.draft, photos: uploaded.draft.photos.map(photo => ({
     ...photo, alt: { af: 'Foto', en: 'Photo' },
   })) };
   const saved = await record(await f.admin('PUT', { rev: uploaded.rev, draft: edited }));
-  await record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
+  const published = await record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
   assert.equal(created.rev, 1);
   f.env.GALLERY_WRITES_PAUSED = 'on';
   assert.equal((await f.admin('GET', undefined, '/api/cms/galleries')).status, 200);
@@ -111,10 +116,27 @@ test('gallery pause blocks writes before body or storage, while reads and other 
   assert.equal((await f.admin('DELETE', {})).status, 405);
 
   const before = f.bucket.keys().map(key => [key, f.bucket.bytes(key).slice()]);
-  for (const method of ['PUT', 'PATCH', 'POST']) {
-    const cookie = '__Host-kerkraad=' + await signSession(editor, secret);
-    const request = new Request('https://alternate.example' + api, { method, headers: { cookie }, body: 'bad body' });
-    request.arrayBuffer = () => { throw new Error('body accessed'); };
+  const transformCount = f.transforms.length;
+  const host = 'https://alternate.example';
+  const cookie = '__Host-kerkraad=' + await signSession(editor, secret);
+  let reads = 0;
+  for (const [method, path, payload] of [
+    ['PUT', api, { rev: published.rev, draft: edited }],
+    ['PATCH', api, { rev: published.rev, action: 'publish' }],
+    ['PATCH', api, { rev: published.rev, action: 'unpublish' }],
+    ['PATCH', api, { rev: published.rev, action: 'delete' }],
+    ['POST', uploadApi(published.rev), jpeg(2)],
+  ]) {
+    const body = new ReadableStream({
+      pull(controller) {
+        reads++;
+        controller.enqueue(method === 'POST' ? payload : new TextEncoder().encode(JSON.stringify(payload)));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const headers = { cookie, origin: host };
+    if (method !== 'POST') headers['content-type'] = 'application/json';
+    const request = new Request(host + path, { method, headers, body, duplex: 'half' });
     const bucket = f.env.CMS;
     f.env.CMS = new Proxy(bucket, { get(target, key) {
       if (['get', 'head', 'list', 'put', 'delete'].includes(key)) throw new Error('bucket accessed');
@@ -126,14 +148,43 @@ test('gallery pause blocks writes before body or storage, while reads and other 
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await response.json(), { ok: false, outcome: 'paused' });
   }
+  assert.equal(reads, 0);
+  assert.equal(f.transforms.length, transformCount);
   assert.deepEqual(f.bucket.keys().map(key => [key, f.bucket.bytes(key)]), before);
+  let { rev } = published;
   for (const value of [undefined, 'off']) {
     f.env.GALLERY_WRITES_PAUSED = value;
-    assert.equal((await f.admin('PUT', { rev: saved.rev + 1, draft: edited })).status, 200);
-    // Subsequent writes must use the revision returned by the previous save.
-    saved.rev++;
+    ({ rev } = await record(await f.admin('PUT', { rev, draft: edited })));
   }
 });
+
+function pauseNext(object, method, matches, { after = false } = {}) {
+  const original = object[method];
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  object[method] = async (...args) => {
+    if (!matches(...args)) return original(...args);
+    object[method] = original;
+    const result = after ? await original(...args) : undefined;
+    entered.resolve();
+    await resume.promise;
+    return after ? result : original(...args);
+  };
+  return { entered: entered.promise, release: resume.resolve };
+}
+
+const remove = (f, rev) => f.admin('PATCH', { rev, action: 'delete' });
+const create = f => f.admin('PUT', { rev: 0, draft: f.draft });
+const deleteAudits = async f => (await (await f.admin('GET', undefined, '/api/cms/audit?limit=25')).json()).items
+  .filter(item => item.action === 'gallery.delete');
+
+async function publishUpload(f, uploaded) {
+  const draft = { ...uploaded.draft, photos: uploaded.draft.photos.map(photo => ({
+    ...photo, alt: { af: 'Sing saam', en: 'Singing together' },
+  })) };
+  const saved = await record(await f.admin('PUT', { rev: uploaded.rev, draft }));
+  return record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
+}
 
 test('CMS upload, publish, draft changes and unpublish govern both HTML and cached pictures', async () => {
   const f = await fixture();
@@ -142,11 +193,12 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   assert.equal((await f.call('GET', '/gallery/' + slug + '/')).status, 404);
   assert.match(await (await f.call('GET', '/gallery/')).text(), /nog geen fotogalerye/);
   const initial = await record(await f.admin('PUT', { rev: 0, draft: f.draft }));
+  assert.equal(Object.hasOwn(initial, 'generation'), false);
   assert.equal((await f.admin('PATCH', { rev: initial.rev, action: 'publish' })).status, 400);
 
   const original = jpeg(1);
-  const uploaded = await record(await f.admin('POST', original));
-  const repeated = await record(await f.admin('POST', original));
+  const uploaded = await record(await f.upload(initial.rev, original));
+  const repeated = await record(await f.upload(uploaded.rev, original));
   assert.equal(repeated.rev, uploaded.rev);
   const id = uploaded.draft.cover;
   const first = '/media/gallery/' + slug + '/' + id + '/';
@@ -159,9 +211,9 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
     assert.equal(transform.output.format, 'image/webp');
     assert.deepEqual(transform.input, original);
   }
-  assert.deepEqual(f.bucket.bytes('galleries/photos/' + slug + '/' + id + '/original'), original);
+  assert.deepEqual(f.bucket.bytes('galleries/photos-v2/' + slug + '/' + initial.rev + '/' + id + '/original'), original);
 
-  const withSecond = await record(await f.admin('POST', jpeg(2)));
+  const withSecond = await record(await f.upload(repeated.rev, jpeg(2)));
   const edited = {
     ...withSecond.draft,
     photos: withSecond.draft.photos.map(photo => ({
@@ -217,15 +269,12 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   assert.doesNotMatch(await (await f.call('GET', '/sitemap.xml')).text(), /gallery\/youth-sabbath/);
 });
 
-test('deleting a published gallery removes its record, photos, page, list and sitemap entry', async () => {
+test('delete persists only a private tombstone and recreation rejects a stale editor rev', async () => {
   const f = await fixture();
-  const created = await record(await f.admin('PUT', { rev: 0, draft: f.draft }));
-  const uploaded = await record(await f.admin('POST', jpeg(1)));
-  const draft = { ...uploaded.draft, photos: uploaded.draft.photos.map(photo => ({
-    ...photo, alt: { af: 'Sing saam', en: 'Singing together' },
-  })) };
-  const saved = await record(await f.admin('PUT', { rev: uploaded.rev, draft }));
-  const published = await record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
+  assert.equal((await remove(f, 0)).status, 404);
+  const created = await record(await create(f));
+  const uploaded = await record(await f.upload(created.rev, jpeg(1)));
+  const published = await publishUpload(f, uploaded);
   const id = published.draft.photos[0].id;
   const photo = '/media/gallery/' + slug + '/' + id + '/full.webp';
   assert.equal((await f.call('GET', photo)).status, 200);
@@ -236,22 +285,286 @@ test('deleting a published gallery removes its record, photos, page, list and si
   assert.equal(stale.status, 409, 'a stale rev never deletes');
   assert.equal((await stale.json()).outcome, 'conflict');
 
-  assert.equal((await f.admin('PATCH', { rev: published.rev, action: 'delete' })).status, 200);
+  const deleted = await remove(f, published.rev);
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.headers.get('cache-control'), 'no-store');
   assert.equal((await f.admin('GET')).status, 404);
-  assert.equal(f.bucket.bytes('galleries/records/' + slug + '.json'), undefined);
-  assert.deepEqual(f.bucket.keys().filter(key => key.startsWith('galleries/photos/')), []);
+  assert.deepEqual((await (await f.admin('GET', undefined, '/api/cms/galleries')).json()).slugs, []);
+  assert.equal((await f.admin('GET', undefined, '/api/cms/gallery-photo?slug=' + slug + '&id=' + id)).status, 404);
+  const tombstone = await f.bucket.get(recordKey);
+  assert.deepEqual(await tombstone.json(), { slug, rev: published.rev + 1, deleted: true });
+  assert.equal(tombstone.customMetadata.live, undefined);
+  assert.deepEqual(assetKeys(f.bucket), []);
   assert.equal((await f.call('GET', '/gallery/' + slug + '/')).status, 404);
   assert.doesNotMatch(await (await f.call('GET', '/gallery/')).text(), /youth-sabbath/);
   assert.doesNotMatch(await (await f.call('GET', '/sitemap.xml')).text(), /gallery\/youth-sabbath/);
   assert.equal((await f.call('GET', photo)).status, 404, 'the cached photo is no longer served');
-  const entry = (await (await f.admin('GET', undefined, '/api/cms/audit?limit=25')).json()).items
-    .find(item => item.action === 'gallery.delete');
+  const [entry] = await deleteAudits(f);
   assert.equal(entry.target, '/gallery/' + slug + '/');
   assert.equal(entry.by, editor);
 
-  assert.equal((await f.admin('PATCH', { rev: 0, action: 'delete' })).status, 404, 'nothing left to delete');
-  assert.equal((await record(await f.admin('PUT', { rev: 0, draft: f.draft }))).rev, created.rev, 'the slug is free again');
+  assert.equal((await remove(f, 0)).status, 404, 'nothing left to delete');
+  assert.equal((await remove(f, published.rev)).status, 409, 'the old delete is stale');
+  assert.equal((await deleteAudits(f)).length, 1);
+  const gate = pauseNext(f.bucket, 'get', key => key === recordKey, { after: true });
+  const firstCreator = create(f);
+  await gate.entered;
+  const replacement = await record(await create(f));
+  gate.release();
+  assert.equal((await firstCreator).status, 409, 'only one creator can replace the tombstone');
+  assert.ok(replacement.rev > published.rev);
+  const staleSave = await f.admin('PUT', { rev: created.rev, draft: f.draft });
+  assert.equal(staleSave.status, 409, 'an old rev 1 must never match the replacement');
+  assert.deepEqual(await record(await f.admin('GET')), replacement);
 });
+
+test('delete losing the ETag race leaves the winning save and photos intact and emits no delete audit', async () => {
+  const f = await fixture();
+  const created = await record(await create(f));
+  const uploaded = await record(await f.upload(created.rev, jpeg(1)));
+  const photos = assetKeys(f.bucket);
+  const gate = pauseNext(f.bucket, 'get', key => key === recordKey, { after: true });
+  const deleting = remove(f, uploaded.rev);
+  await gate.entered;
+  const updated = await record(await f.admin('PUT', {
+    rev: uploaded.rev,
+    draft: { ...uploaded.draft, title: { af: 'Anders', en: 'Changed' } },
+  }));
+  gate.release();
+  const lost = await deleting;
+  assert.equal(lost.status, 409);
+  assert.equal((await lost.json()).outcome, 'conflict');
+  assert.deepEqual(await record(await f.admin('GET')), updated);
+  assert.deepEqual(assetKeys(f.bucket), photos);
+  assert.deepEqual(await deleteAudits(f), []);
+});
+
+for (const mode of ['legacy flat assets', 'generated assets']) {
+  test(`paused paginated cleanup of ${mode} cannot touch a recreated slug or share its cache`, async () => {
+    const f = await fixture();
+    const legacyPrefix = 'galleries/photos/' + slug + '/';
+    let rev;
+    if (mode === 'legacy flat assets') {
+      const id = 'a'.repeat(64);
+      const draft = { ...f.draft, cover: id, photos: [{
+        id, width: 1, height: 1, alt: { af: 'Oud', en: 'Old' }, caption: { af: '', en: '' },
+      }] };
+      rev = 3;
+      await f.bucket.put(recordKey, JSON.stringify({ slug, rev, draft, published: draft }));
+      await f.bucket.put(legacyPrefix + id + '/full.webp', webp(1, 1));
+      assert.equal((await f.call('GET', '/media/gallery/' + slug + '/' + id + '/full.webp')).status, 200);
+    } else {
+      rev = (await record(await create(f))).rev;
+    }
+    const oldUpload = await record(await f.upload(rev, jpeg(1)));
+    const id = oldUpload.draft.photos.at(-1).id;
+    const old = await publishUpload(f, oldUpload);
+    const oldAssets = assetKeys(f.bucket);
+    const photoUrl = '/media/gallery/' + slug + '/' + id + '/full.webp';
+    if (mode === 'legacy flat assets') assert.ok(oldAssets.every(key => key.startsWith(legacyPrefix)));
+    assert.ok(oldAssets.length > 2);
+    assert.equal((await f.call('GET', photoUrl)).status, 200);
+    await Promise.all(f.pending);
+
+    const list = f.bucket.list;
+    f.bucket.list = options => list({ ...options, limit: options.prefix.startsWith('galleries/photos') ? 2 : options.limit });
+    const gate = pauseNext(f.bucket, 'delete', keys => [keys].flat().some(key => oldAssets.includes(key)));
+    const deleting = remove(f, old.rev);
+    await gate.entered;
+    const recreated = await record(await create(f));
+    const uploaded = await record(await f.upload(recreated.rev, jpeg(1)));
+    assert.equal(uploaded.draft.cover, id);
+    await publishUpload(f, uploaded);
+    gate.release();
+    assert.equal((await deleting).status, 200);
+    const remaining = assetKeys(f.bucket);
+    assert.equal(remaining.length, 3);
+    assert.ok(remaining.every(key => !oldAssets.includes(key)), 'all old pages were cleaned');
+    assert.equal((await f.call('GET', photoUrl)).status, 200);
+    assert.equal(f.cacheHits(), 0, 'same public URL does not reuse cached bytes from the old incarnation');
+  });
+}
+
+test('a late upload retries only within its original incarnation and cleans known-dead writes', async () => {
+  const f = await fixture();
+  const original = await record(await create(f));
+  const gate = pauseNext(f.bucket, 'put', key => key.endsWith('/original'));
+  const uploading = f.upload(original.rev, jpeg(1));
+  await gate.entered;
+  assert.equal((await remove(f, original.rev)).status, 200);
+  const recreated = await record(await create(f));
+  const replacement = await record(await f.upload(recreated.rev, jpeg(1)));
+  const expectedAssets = assetKeys(f.bucket);
+  gate.release();
+  assert.equal((await uploading).status, 409, 'even a duplicate in the replacement must conflict');
+  assert.deepEqual(await record(await f.admin('GET')), replacement);
+  assert.deepEqual(assetKeys(f.bucket), expectedAssets);
+});
+
+test('a duplicate upload cannot return a stale gallery after delete/recreate', async () => {
+  const f = await fixture();
+  const created = await record(await create(f));
+  const uploaded = await record(await f.upload(created.rev, jpeg(1)));
+  const gate = pauseNext(f.bucket, 'get', key => key === recordKey, { after: true });
+  const duplicate = f.upload(uploaded.rev, jpeg(1));
+  await gate.entered;
+  assert.equal((await remove(f, uploaded.rev)).status, 200);
+  const replacement = await record(await create(f));
+  gate.release();
+  assert.equal((await duplicate).status, 409);
+  assert.deepEqual(await record(await f.admin('GET')), replacement);
+  assert.deepEqual(assetKeys(f.bucket), []);
+});
+
+test('an upload merges with a winning edit within the same incarnation', async () => {
+  const f = await fixture();
+  const created = await record(await create(f));
+  const gate = pauseNext(f.bucket, 'put', key => key.endsWith('/original'));
+  const uploading = f.upload(created.rev, jpeg(1));
+  await gate.entered;
+  const edit = await record(await f.admin('PUT', {
+    rev: created.rev,
+    draft: { ...created.draft, title: { af: 'Anders', en: 'Changed' } },
+  }));
+  gate.release();
+  const merged = await record(await uploading);
+  assert.deepEqual(merged.draft.title, edit.draft.title);
+  assert.equal(merged.rev, edit.rev + 1);
+  assert.equal(merged.draft.photos.length, 1);
+  assert.equal(assetKeys(f.bucket).length, 3);
+});
+
+test('photo cleanup failure leaves only unreachable bytes and does not suppress delete audit', async () => {
+  const f = await fixture();
+  const created = await record(await create(f));
+  const published = await publishUpload(f, await record(await f.upload(created.rev, jpeg(1))));
+  f.bucket.delete = async () => { throw new Error('test cleanup unavailable'); };
+  assert.equal((await remove(f, published.rev)).status, 200);
+  assert.equal((await f.call('GET', '/media/gallery/' + slug + '/' + published.draft.cover + '/full.webp')).status, 404);
+  assert.equal((await deleteAudits(f)).length, 1);
+  assert.equal(assetKeys(f.bucket).length, 3);
+});
+
+test('upload admission rejects missing, malformed and old-incarnation revisions without reading the body', async () => {
+  const f = await fixture();
+  let reads = 0;
+  const post = path => f.admin('POST', new ReadableStream({
+    pull(controller) {
+      reads++;
+      controller.enqueue(jpeg(1));
+      controller.close();
+    },
+  }, { highWaterMark: 0 }), path);
+  assert.equal((await post(api)).status, 404);
+  const old = await record(await create(f));
+  assert.equal((await remove(f, old.rev)).status, 200);
+  assert.equal((await post(uploadApi(old.rev))).status, 404);
+  const replacement = await record(await create(f));
+
+  for (const path of [api, uploadApi(0), uploadApi('1.5'), uploadApi('1e0'), uploadApi('9007199254740992'),
+    uploadApi(replacement.rev) + '&rev=' + replacement.rev]) {
+    const invalid = await post(path);
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).outcome, 'upload-rev');
+    assert.equal(invalid.headers.get('cache-control'), 'no-store');
+  }
+  const stale = await post(uploadApi(old.rev));
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).outcome, 'conflict');
+  assert.equal(reads, 0);
+  assert.equal(f.transforms.length, 0);
+  assert.deepEqual(assetKeys(f.bucket), []);
+  assert.deepEqual(await record(await f.admin('GET')), replacement);
+});
+
+test('sequential uploads must send the latest revision returned by the previous file', async () => {
+  const f = await fixture();
+  const saved = await record(await create(f));
+  const first = await record(await f.upload(saved.rev, jpeg(1)));
+  assert.equal((await f.upload(saved.rev, jpeg(2))).status, 409);
+  assert.equal(f.transforms.length, 2);
+  const second = await record(await f.upload(first.rev, jpeg(2)));
+  assert.equal(second.rev, first.rev + 1);
+  assert.equal(second.draft.photos.length, 2);
+});
+
+for (const [mode, invariant] of [
+  ['retired', 'cleans late dead keys without touching the replacement'],
+  ['live', 'keeps a live concurrent duplicate intact'],
+  ['unknown', 'keeps a concurrent duplicate intact if retirement cannot be checked'],
+]) {
+  test(`a partial asset failure ${invariant}`, async () => {
+    const f = await fixture();
+    const old = await record(await create(f));
+    const gate = pauseNext(f.bucket, 'put', key => key.endsWith('/original'));
+    const uploading = f.upload(old.rev, jpeg(1));
+    await gate.entered;
+    let current = old;
+    if (mode === 'retired') {
+      assert.equal((await remove(f, old.rev)).status, 200);
+      current = await record(await create(f));
+    }
+    const winner = await record(await f.upload(current.rev, jpeg(1)));
+    const winnerKeys = assetKeys(f.bucket);
+    const cleanup = [];
+    const removeAssets = f.bucket.delete;
+    f.bucket.delete = async keys => {
+      cleanup.push(keys.map(key => key.split('/').at(-1)));
+      await removeAssets(keys);
+    };
+    const put = f.bucket.put;
+    f.bucket.put = async (key, ...args) => {
+      if (key.endsWith('/thumb.webp')) {
+        if (mode === 'unknown') {
+          const get = f.bucket.get;
+          f.bucket.get = async () => {
+            f.bucket.get = get;
+            throw new Error('test retirement read unavailable');
+          };
+        }
+        throw new Error('test thumb write unavailable');
+      }
+      return put(key, ...args);
+    };
+    gate.release();
+    assert.equal((await uploading).status, mode === 'retired' ? 409 : 502);
+    assert.deepEqual(cleanup, mode === 'retired' ? [['original', 'thumb.webp']] : []);
+    assert.deepEqual(assetKeys(f.bucket), winnerKeys);
+    assert.deepEqual(await record(await f.admin('GET')), winner);
+  });
+}
+
+for (const [failure, confirmed] of [['record PUT', true], ['retry read', true], ['retry read', false]]) {
+  test(`upload ${confirmed ? 'cleans retired assets and conflicts' : 'returns 503 without cleanup if retirement is unknown'} when the ${failure} throws`, async () => {
+    const f = await fixture();
+    const old = await record(await create(f));
+    const gate = pauseNext(f.bucket, 'put', key => key.endsWith('/original'));
+    const uploading = f.upload(old.rev, jpeg(1));
+    await gate.entered;
+    assert.equal((await remove(f, old.rev)).status, 200);
+    const recreated = await record(await create(f));
+    const successor = await record(await f.upload(recreated.rev, jpeg(1)));
+    const expectedKeys = assetKeys(f.bucket);
+    const method = failure === 'record PUT' ? 'put' : 'get';
+    const original = f.bucket[method];
+    let faults = confirmed ? 1 : 2;
+    f.bucket[method] = async (key, ...args) => {
+      if (key !== recordKey) return original(key, ...args);
+      if (--faults === 0) f.bucket[method] = original;
+      throw new Error('test ' + failure + ' unavailable');
+    };
+    gate.release();
+    const failed = await uploading;
+    assert.equal(failed.status, confirmed ? 409 : 503);
+    assert.equal((await failed.json()).outcome, confirmed ? 'conflict' : 'storage-unavailable');
+    assert.equal(failed.headers.get('cache-control'), 'no-store');
+    const keys = assetKeys(f.bucket);
+    assert.deepEqual(keys.filter(key => !expectedKeys.includes(key)).map(key => key.split('/').at(-1)),
+      confirmed ? [] : ['full.webp', 'original', 'thumb.webp']);
+    assert.ok(expectedKeys.every(key => keys.includes(key)));
+    assert.deepEqual(await record(await f.admin('GET')), successor);
+  });
+}
 
 test('an R2 failure serves the built page or 503, never a 500', async () => {
   const f = await fixture();
@@ -283,14 +596,15 @@ test('invalid uploads, failed transforms, retries and conditional writes leave a
   const f = await fixture();
   const creating = () => f.admin('PUT', { rev: 0, draft: f.draft });
   assert.deepEqual((await Promise.all([creating(), creating()])).map(r => r.status).sort(), [200, 409]);
-  assert.equal((await f.call('POST', api, jpeg(1), { auth: true, from: 'https://other.test' })).status, 403);
-  assert.equal((await f.admin('POST', new Uint8Array([1, 2, 3]))).status, 415);
-  assert.equal((await f.admin('POST', new Uint8Array(5 * 1024 * 1024 + 1))).status, 413);
+  const { rev } = await record(await f.admin('GET'));
+  assert.equal((await f.call('POST', uploadApi(rev), jpeg(1), { auth: true, from: 'https://other.test' })).status, 403);
+  assert.equal((await f.upload(rev, new Uint8Array([1, 2, 3]))).status, 415);
+  assert.equal((await f.upload(rev, new Uint8Array(5 * 1024 * 1024 + 1))).status, 413);
   f.fail(true);
-  assert.equal((await f.admin('POST', jpeg(1))).status, 502);
+  assert.equal((await f.upload(rev, jpeg(1))).status, 502);
   assert.equal((await record(await f.admin('GET'))).draft.photos.length, 0);
   f.fail(false);
-  const uploaded = await record(await f.admin('POST', jpeg(1)));
+  const uploaded = await record(await f.upload(rev, jpeg(1)));
   const noAlt = await f.admin('PATCH', { rev: uploaded.rev, action: 'publish' });
   assert.equal(noAlt.status, 400, 'publish needs alt text in both languages');
   assert.equal((await noAlt.json()).outcome, 'publish-invalid');

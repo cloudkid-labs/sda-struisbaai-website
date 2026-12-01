@@ -57,18 +57,17 @@ export function r2Mock() {
       store.set(key, entry);
       return objectOf(key, entry);
     },
-    async delete(key) {
-      store.delete(key);
+    async delete(keys) {
+      for (const key of Array.isArray(keys) ? keys : [keys]) store.delete(key);
     },
     async list({ prefix = '', limit = 1000, cursor, include } = {}) {
-      const all = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
-      const start = cursor ? Number(cursor) : 0;
-      const page = all.slice(start, start + limit);
-      const truncated = start + limit < all.length;
+      const all = [...store.keys()].filter(k => k.startsWith(prefix) && (!cursor || k > cursor)).sort();
+      const page = all.slice(0, limit);
+      const truncated = page.length < all.length;
       return {
         objects: page.map(key => include?.includes('customMetadata') ? objectOf(key, store.get(key)) : { key }),
         truncated,
-        cursor: truncated ? String(start + limit) : undefined,
+        cursor: truncated ? page.at(-1) : undefined,
       };
     },
   };
