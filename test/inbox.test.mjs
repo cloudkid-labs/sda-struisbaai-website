@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test, describe, beforeEach, afterEach } from 'node:test';
-import { handleInboxList, handleInboxMessage, handleInboxReply, handleInboxDelete, handleInboxTrash, handleInboxSent, fileInboundAnswer, stripQuoted } from '../src/worker/inbox.ts';
+import { handleInboxList, handleInboxMessage, handleInboxReply, handleInboxTrash, handleInboxSent, fileInboundAnswer, stripQuoted } from '../src/worker/inbox.ts';
 import { isUnread, awaitingAnswer } from '../src/lib/mailUnread.ts';
 import { signSession } from '../src/worker/auth.ts';
 import { boardCopy } from '../src/data/boardCopy.ts';
@@ -226,6 +226,25 @@ describe('handleInboxMessage', () => {
       assert.equal(res.status, 404);
     }
   });
+
+  test('unknown filenames and missing, non-string, or mismatched IDs never become Inbox rows or replies', async () => {
+    const reply = { by: BOARD_FROM, at: '2026-10-27T12:00:00.000Z' };
+    const badKey = 'submissions/unknown.json';
+    const { bucket, ops } = r2({
+      [key]: JSON.stringify(item({ replies: [{ ...reply, at: '2026-10-26T12:00:00.000Z' }] })),
+      [badKey]: JSON.stringify(item({ id: undefined, replies: [reply] })),
+      ...mailSeed('submissions', 3, (id, submittedAt, n) => item({
+        id: [undefined, 5, 'wrong'][n], submittedAt, replies: [reply],
+      })),
+    });
+    const session = await signSession('boss@example.co.za', SECRET);
+    const list = await handleInboxList(get('/api/mail/inbox', session), env(bucket));
+    assert.deepEqual((await list.json()).items.map((item) => item.id), ['abc-1']);
+    assert.equal(await fileInboundAnswer(bucket, {
+      sender: 'jan@example.co.za', subject: 'Re: Jou boodskap aan Struisbaai SDA', text: 'Dankie',
+    }), 'abc-1');
+    assert.deepEqual(ops.filter(([op]) => op === 'put').map(([, key]) => key), [key]);
+  });
 });
 
 describe('handleInboxReply', () => {
@@ -309,6 +328,11 @@ describe('handleInboxReply', () => {
     }
   });
 
+  test('unknown send status asks both languages to check before resending', () => {
+    assert.match(boardCopy.en.errSend, /unknown.*check.*before resending/i);
+    assert.match(boardCopy.af.errSend, /onseker.*bevestig.*voordat.*weer stuur/i);
+  });
+
   test('400 when the visitor left no email address', async () => {
     mockBrevo();
     const { bucket } = r2({ [key]: JSON.stringify(item({ email: null })) });
@@ -354,47 +378,9 @@ describe('handleInboxReply', () => {
   });
 });
 
-describe('handleInboxDelete', () => {
-  const del = (id, session) =>
-    new Request(`https://x/api/mail/message?id=${id}`, {
-      method: 'DELETE',
-      headers: session ? { cookie: `__Host-kerkraad=${session}` } : {},
-    });
-
-  test('admin removes the thread; 401 without a session', async () => {
-    const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
-    const session = await signSession('boss@example.co.za', SECRET);
-    assert.equal((await handleInboxDelete(del('abc-1'), env(bucket))).status, 401);
-    const res = await handleInboxDelete(del('abc-1', session), env(bucket));
-    assert.equal(res.status, 200);
-    assert.equal(store.size, 0);
-  });
-
-  test('403 for a signed-in non-admin, without touching R2', async () => {
-    const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
-    const session = await signSession('pa@example.co.za', SECRET);
-    const res = await handleInboxDelete(del('abc-1', session), env(bucket));
-    assert.equal(res.status, 403);
-    assert.equal((await res.json()).outcome, 'forbidden');
-    assert.equal(store.size, 1);
-  });
-
-  test('404 on unknown id, 400 on a traversal id', async () => {
-    const { bucket } = r2({ [key]: JSON.stringify(item()) });
-    const session = await signSession('boss@example.co.za', SECRET);
-    assert.equal((await handleInboxDelete(del('nope', session), env(bucket))).status, 404);
-    assert.equal((await handleInboxDelete(del('../x', session), env(bucket))).status, 400);
-  });
-});
-
 describe('handleInboxTrash', () => {
-  const del = (id, session) =>
-    new Request(`https://x/api/mail/message?id=${id}`, {
-      method: 'DELETE',
-      headers: session ? { cookie: `__Host-kerkraad=${session}` } : {},
-    });
-  const trash = (id, session) =>
-    new Request(`https://x/api/mail/trash?id=${id}`, {
+  const trash = (id, session, source = 'inbox', restore = false) =>
+    new Request(`https://x/api/mail/trash?id=${id}&source=${source}${restore ? '&restore=1' : ''}`, {
       method: 'PUT',
       headers: session ? { cookie: `__Host-kerkraad=${session}` } : {},
     });
@@ -441,56 +427,56 @@ describe('handleInboxTrash', () => {
     assert.equal((await handleInboxTrash(trash('nope', session), env(bucket))).status, 404);
   });
 
-  test('permanent delete removes a trashed thread', async () => {
-    const { bucket, store } = r2({ [key]: JSON.stringify(item({ trashedAt: '2026-10-26T10:00:00.000Z' })) });
+  test('trash and restore target only the selected ID and source', async () => {
+    const { bucket, store, ops } = r2({ [key]: JSON.stringify(item()), [sentKey]: JSON.stringify(sentItem()) });
     const session = await signSession('boss@example.co.za', SECRET);
-    assert.equal((await handleInboxDelete(del('abc-1', session), env(bucket))).status, 200);
-    assert.equal(store.size, 0);
-  });
-
-  test('permanent delete removes a sent item too', async () => {
-    const { bucket, store } = r2({ [sentKey]: JSON.stringify(sentItem()) });
-    const session = await signSession('boss@example.co.za', SECRET);
-    assert.equal((await handleInboxDelete(del('abc123', session), env(bucket))).status, 200);
-    assert.equal(store.size, 0);
+    const e = env(bucket);
+    assert.equal((await handleInboxTrash(trash('abc-1', session, ''), e)).status, 400);
+    assert.deepEqual(ops, []);
+    assert.equal((await handleInboxTrash(trash('abc-1', session, 'sent'), e)).status, 404);
+    assert.equal((await handleInboxTrash(trash('abc123', session, 'sent'), e)).status, 200);
+    assert.equal(JSON.parse(store.get(key)).trashedAt, undefined);
+    assert.ok(JSON.parse(store.get(sentKey)).trashedAt);
+    assert.equal((await handleInboxTrash(trash('abc123', session, 'sent', true), e)).status, 200);
+    assert.equal(JSON.parse(store.get(sentKey)).trashedAt, undefined);
+    assert.deepEqual(ops.filter(([op]) => op === 'put' || op === 'delete').map(([op, key]) => [op, key]), [
+      ['put', sentKey], ['put', sentKey],
+    ]);
   });
 
   test('restore clears trashedAt and the thread leaves the trash list', async () => {
     const { bucket, store } = r2({ [key]: JSON.stringify(item({ trashedAt: '2026-10-26T10:00:00.000Z' })) });
     const session = await signSession('boss@example.co.za', SECRET);
-    const res = await handleInboxTrash(new Request(`https://x/api/mail/trash?id=abc-1&restore=1`, { method: 'PUT', headers: { cookie: `__Host-kerkraad=${session}` } }), env(bucket));
+    const res = await handleInboxTrash(trash('abc-1', session, 'inbox', true), env(bucket));
     assert.equal(res.status, 200);
     assert.equal(JSON.parse(store.get(key)).trashedAt, undefined);
     const onlyTrashed = await handleInboxList(get('/api/mail/inbox?trashed=1', session), env(bucket));
     assert.equal((await onlyTrashed.json()).items.length, 0);
   });
 
-  test('ordinary admins cannot trash, restore, or permanently delete private mail', async () => {
+  test('ordinary admins cannot trash or restore private mail', async () => {
     const archive = 'archive@example.co.za';
     const admin = await signSession('boss@example.co.za', SECRET);
     const superAdmin = 'super@example.co.za';
-    for (const [handler, request, trashedAt] of [
-      [handleInboxTrash, trash, undefined],
-      [handleInboxTrash, (id, session) => trash(`${id}&restore=1`, session), '2026-10-26T10:00:00.000Z'],
-      [handleInboxDelete, del, '2026-10-26T10:00:00.000Z'],
-    ]) {
+    for (const restore of [false, true]) {
+      const trashedAt = restore ? '2026-10-26T10:00:00.000Z' : undefined;
       const { bucket, ops } = r2({
         [key]: JSON.stringify(item({ trashedAt, email: archive })),
         [sentKey]: JSON.stringify(sentItem({ trashedAt, to: [archive] })),
       });
       const e = env(bucket, { BOARD_ADMIN_EMAILS: `boss@example.co.za,${superAdmin}`,
         BOARD_SUPER_ADMIN_EMAILS: superAdmin, BOARD_ADMIN_ONLY_EMAILS: archive });
-      const absent = await handler(request('absent', admin), e);
+      const absent = await handleInboxTrash(trash('absent', admin, 'inbox', restore), e);
       assert.equal(absent.status, 404);
       const expected = await absent.json();
-      for (const id of ['abc-1', 'abc123']) {
-        const res = await handler(request(id, admin), e);
+      for (const [id, source] of [['abc-1', 'inbox'], ['abc123', 'sent']]) {
+        const res = await handleInboxTrash(trash(id, admin, source, restore), e);
         assert.equal(res.status, 404);
         assert.deepEqual(await res.json(), expected);
       }
       assert.ok(ops.every(([op]) => op === 'list' || op === 'get'));
-      for (const id of ['abc-1', 'abc123']) {
-        assert.equal((await handler(request(id, await signSession(superAdmin, SECRET)), e)).status, 200);
+      for (const [id, source] of [['abc-1', 'inbox'], ['abc123', 'sent']]) {
+        assert.equal((await handleInboxTrash(trash(id, await signSession(superAdmin, SECRET), source, restore), e)).status, 200);
       }
     }
   });
@@ -507,8 +493,7 @@ describe('handleInboxTrash', () => {
       mockBrevo();
       const requests = [
         [handleInboxTrash, trash('abc-1', session)],
-        [handleInboxTrash, trash('abc-1&restore=1', session)],
-        [handleInboxDelete, del('abc-1', session)],
+        [handleInboxTrash, trash('abc-1', session, 'inbox', true)],
         [handleInboxMessage, get('/api/mail/message?id=abc-1', session)],
         [handleInboxReply, post({ id: 'abc-1', body: 'hi' }, session)],
       ];
@@ -528,9 +513,9 @@ describe('handleInboxTrash', () => {
     const e = env(bucket, { BOARD_ADMIN_EMAILS: 'boss@example.co.za,pa@example.co.za',
       BOARD_SUPER_ADMIN_EMAILS: 'boss@example.co.za', BOARD_ADMIN_ONLY_EMAILS: archive });
     for (const [handler, req] of [
-      [handleInboxDelete, del('abc-1', hiddenAdmin)],
+      [handleInboxTrash, trash('abc-1', hiddenAdmin)],
       [handleInboxMessage, get('/api/mail/message?id=abc-1', hiddenAdmin)],
-      [handleInboxDelete, del('1', hiddenAdmin)],
+      [handleInboxTrash, trash('1', hiddenAdmin)],
     ]) {
       const res = await handler(req, e);
       assert.equal(res.status, 404);
@@ -563,7 +548,7 @@ describe('handleInboxTrash', () => {
     const e = env(bucket, { BOARD_SUPER_ADMIN_EMAILS: 'super@example.co.za', BOARD_ADMIN_ONLY_EMAILS: archive });
     for (const id of ['abc-1', 'missing']) {
       ops.length = 0;
-      const res = await handleInboxDelete(del(id, session), e);
+      const res = await handleInboxTrash(trash(id, session), e);
       assert.equal(res.status, 503);
       assert.deepEqual(await res.json(), { ok: false, outcome: 'mailbox-limit' });
       assert.equal(ops.length, 948);
@@ -611,6 +596,7 @@ describe('handleInboxSent', () => {
     const session = await signSession('boss@example.co.za', SECRET);
     const { bucket } = r2({
       [sentKey]: JSON.stringify(sentItem()),
+      'sent/unknown.json': JSON.stringify(sentItem({ id: undefined })),
       ...mailSeed('sent', 4, (id, at, n) => sentItem({
         id, at, ...[{ subject: { invalid: true } }, { body: [] }, { at: {} }, { threadId: [] }][n],
       })),
@@ -642,10 +628,10 @@ describe('handleInboxSent', () => {
 
     const admin = await signSession('boss@example.co.za', SECRET);
     const change = (path, method) => new Request(get(path, admin), { method });
-    assert.equal((await handleInboxTrash(change('/api/mail/trash?id=mail-1000', 'PUT'), e)).status, 200);
+    assert.equal((await handleInboxTrash(change('/api/mail/trash?id=mail-1000&source=sent', 'PUT'), e)).status, 200);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000', session), e)).status, 404);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000&trashed=1', session), e)).status, 200);
-    assert.equal((await handleInboxDelete(change('/api/mail/message?id=mail-1000', 'DELETE'), e)).status, 200);
+    assert.equal((await handleInboxTrash(change('/api/mail/trash?id=mail-1000&source=sent&restore=1', 'PUT'), e)).status, 200);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000&trashed=1', session), e)).status, 404);
   });
 

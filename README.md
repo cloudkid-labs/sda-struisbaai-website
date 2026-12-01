@@ -61,10 +61,11 @@ The church confirmed `sdastruisbaai.co.za` as its production domain, and the def
 
 ### Board Mail storage
 
-Only this Worker may write or remove objects under `submissions/` and `sent/`
+Only this Worker may write objects under `submissions/` and `sent/`
 in the `SUBMISSIONS` bucket. Do not import, overwrite or reuse keys in those
-prefixes while the Worker is active. R2's Worker binding cannot delete a key
-conditionally. Trash keeps the original object; it is not an expiry policy.
+prefixes while the Worker is active. Board Mail supports Trash and Restore,
+not permanent deletion: the R2 Worker binding cannot delete conditionally.
+Trash keeps the original object; it is not an expiry policy.
 
 Board Mail caps each scan at 950 R2 list/get operations to leave headroom
 under the [Workers Free internal subrequest limit](https://developers.cloudflare.com/workers/platform/limits/#subrequests).

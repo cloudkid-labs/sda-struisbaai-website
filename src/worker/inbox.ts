@@ -137,8 +137,11 @@ function validSent(item: SentItem | null): item is SentItem {
 }
 
 function mailId(key: string): string | undefined {
-  return /\/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z-([^/]+)\.json$/.exec(key)?.[1];
+  const id = /\/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z-([^/]+)\.json$/.exec(key)?.[1];
+  return id && id === id.trim() && !id.includes('..') ? id : undefined;
 }
+
+const matchesMailId = (id: unknown, key: string) => typeof id === 'string' && id === mailId(key);
 
 const missingMail = () => json({ ok: false, outcome: 'invalid', errors: ['id'] }, 404);
 const mailConflict = () => json({ ok: false, outcome: 'mail-conflict' }, 409);
@@ -239,7 +242,7 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
       const s = (await obj.json()) as Submission;
       // Board mail is the website's enquiries; other mail is delivered to the
       // church's mailboxes and never listed here.
-      if (!websiteThread(s) || s.id !== mailId(key) || trashedOnly !== Boolean(s.trashedAt)) continue;
+      if (!websiteThread(s) || !matchesMailId(s.id, key) || trashedOnly !== Boolean(s.trashedAt)) continue;
       if (!canSeeThread(env, session.email, s)) continue;
       const { message: _omitted, ...summary } = s;
       items.push({ ...summary, replies: s.replies ?? [] });
@@ -254,9 +257,8 @@ export async function handleInboxList(request: Request, env: InboxEnv): Promise<
 }
 
 /**
- * PUT /api/mail/trash?id= — soft-deletes the thread by stamping trashedAt;
- * with `&restore=1`, clears the stamp instead. Admin only, like permanent
- * delete. The copy stays in R2 until permanent delete removes it.
+ * PUT /api/mail/trash?id=&source= - stamps trashedAt, or clears it with
+ * `&restore=1`. Admin only. The original record stays in R2.
  */
 export async function handleInboxTrash(request: Request, env: InboxEnv): Promise<Response> {
   const session = await verifySession(request, env);
@@ -273,13 +275,19 @@ export async function handleInboxTrash(request: Request, env: InboxEnv): Promise
   if (request.method !== 'PUT') {
     return json({ ok: false, outcome: 'invalid', errors: ['method'] }, 405);
   }
-  const id = str(new URL(request.url).searchParams.get('id'));
-  const restore = new URL(request.url).searchParams.get('restore') === '1';
+  const params = new URL(request.url).searchParams;
+  const id = str(params.get('id'));
+  const source = params.get('source');
+  const restore = params.get('restore') === '1';
   if (!id || id.includes('/') || id.includes('..')) {
     return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
   }
+  if (source !== 'inbox' && source !== 'sent') {
+    return json({ ok: false, outcome: 'invalid', errors: ['source'] }, 400);
+  }
   const record = await resolveMail(env.SUBMISSIONS, env, session.email, id);
   if (record instanceof Response) return record;
+  if (record.prefix !== (source === 'inbox' ? 'submissions/' : 'sent/')) return missingMail();
   const { key, etag, item } = record;
   item.trashedAt = restore ? undefined : new Date().toISOString();
   if (!await env.SUBMISSIONS.put(key, JSON.stringify(item), { onlyIf: { etagMatches: etag } })) {
@@ -291,6 +299,11 @@ export async function handleInboxTrash(request: Request, env: InboxEnv): Promise
 
 /** GET /api/mail/message?id= — one full thread, message included. */
 export async function handleInboxMessage(request: Request, env: InboxEnv): Promise<Response> {
+  if (request.method !== 'GET') {
+    return Response.json({ ok: false, outcome: 'invalid', errors: ['method'] }, {
+      status: 405, headers: { Allow: 'GET', 'Cache-Control': 'no-store' },
+    });
+  }
   const session = await verifySession(request, env);
   if (!session.ok) {
     return json(
@@ -323,34 +336,6 @@ export async function handleInboxMessage(request: Request, env: InboxEnv): Promi
   }
   console.log(`inbox: read by=${session.email}`);
   return json({ ok: true, item: { ...item, replyAs: replyAddressFor(env, item) } }, 200);
-}
-
-/**
- * DELETE /api/mail/message?id= - removes one visible record from R2. Admin only.
- */
-export async function handleInboxDelete(request: Request, env: InboxEnv): Promise<Response> {
-  const session = await verifySession(request, env);
-  if (!session.ok) {
-    return json(
-      { ok: false, outcome: session.outcome },
-      session.outcome === 'not-configured' ? 503 : 401,
-    );
-  }
-  if (!env.SUBMISSIONS) return json({ ok: false, outcome: 'not-configured' }, 503);
-  if (!isAdmin(env, session.email)) {
-    return json({ ok: false, outcome: 'forbidden' }, 403);
-  }
-  const id = str(new URL(request.url).searchParams.get('id'));
-  if (!id || id.includes('/') || id.includes('..')) {
-    return json({ ok: false, outcome: 'invalid', errors: ['id'] }, 400);
-  }
-  const record = await resolveMail(env.SUBMISSIONS, env, session.email, id);
-  if (record instanceof Response) return record;
-  const { key } = record;
-  // Binding delete has no ETag condition; only the app may write these prefixes.
-  await env.SUBMISSIONS.delete(key);
-  console.log(`inbox: deleted key=${key} by=${session.email}`);
-  return json({ ok: true }, 200);
 }
 
 /**
@@ -387,7 +372,7 @@ export async function handleInboxSent(request: Request, env: InboxEnv): Promise<
     if (!obj) continue;
     try {
       const s = (await obj.json()) as SentItem;
-      if (!validSent(s) || s.id !== mailId(key) || trashedOnly !== Boolean(s.trashedAt) ||
+      if (!validSent(s) || !matchesMailId(s.id, key) || trashedOnly !== Boolean(s.trashedAt) ||
         !canSeeSent(env, session.email, s)) continue;
       const { body: _omitted, ...summary } = s;
       items.push(summary);
@@ -562,7 +547,7 @@ export async function fileInboundAnswer(bucket: R2Bucket, answer: InboundAnswer)
     } catch {
       continue;
     }
-    if (!websiteThread(item) || item.id !== mailId(key) || item.trashedAt) continue;
+    if (!websiteThread(item) || !matchesMailId(item.id, key) || item.trashedAt) continue;
     const ours = (item.replies ?? []).filter((r) => !r.inbound);
     if (ours.some((r) => r.messageId && answers.has(`<${bare(r.messageId)}>`))) {
       byId = { key, id: item.id };

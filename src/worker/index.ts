@@ -12,7 +12,7 @@ import {
   type AuthEnv,
 } from './auth';
 import { handleMailSend, type MailSendEnv } from './mailSend';
-import { handleInboxList, handleInboxMessage, handleInboxReply, handleInboxDelete, handleInboxTrash, handleInboxSent, type InboxEnv } from './inbox';
+import { handleInboxList, handleInboxMessage, handleInboxReply, handleInboxTrash, handleInboxSent, type InboxEnv } from './inbox';
 import { healthResponse } from './health';
 import { handleInboundEmail, type InboundEmailEnv } from './inboundEmail';
 import { requestFacts, requestLogEntry } from './requestLog';
@@ -67,7 +67,10 @@ export default {
     const started = Date.now();
     // Saved Settings (C-71) stand in for their wrangler vars on every path that
     // signs in, sends, routes or notifies; pages and assets skip the read.
-    const response = await route(request, usesSettings(new URL(request.url).pathname) ? await withSettings(env) : env, ctx);
+    const { pathname } = new URL(request.url);
+    const response = pathname === '/api/mail/message' && request.method !== 'GET'
+      ? await handleInboxMessage(request, env)
+      : await route(request, usesSettings(pathname) ? await withSettings(env) : env, ctx);
     console.log(requestLogEntry(requestFacts(request, response.status, Date.now() - started)));
     return response;
   },
@@ -189,7 +192,6 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   if (pathname === '/api/mail/message') {
-    if (request.method === 'DELETE') return handleInboxDelete(request, env);
     return handleInboxMessage(request, env);
   }
 

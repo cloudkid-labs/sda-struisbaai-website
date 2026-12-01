@@ -124,6 +124,24 @@ describe('worker branches — C-60, C-63', () => {
     assert.deepEqual(assetHits, []);
   });
 
+  test('/api/mail/message rejects all non-GET requests before touching either bucket', async () => {
+    const hits = [];
+    const bucket = {
+      async get(...args) { hits.push(['get', ...args]); return null; },
+      async list(...args) { hits.push(['list', ...args]); return { objects: [], truncated: false }; },
+      async put(...args) { hits.push(['put', ...args]); },
+      async delete(...args) { hits.push(['delete', ...args]); },
+    };
+    for (const method of ['DELETE', 'PUT', 'POST', 'PATCH', 'HEAD', 'OPTIONS']) {
+      const res = await worker.fetch(new Request('https://x/api/mail/message?id=x', { method }),
+        { ...env(), CMS: bucket, SUBMISSIONS: bucket }, ctx());
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get('allow'), 'GET');
+    }
+    assert.deepEqual(hits, []);
+    assert.deepEqual(assetHits, []);
+  });
+
   test('a non-POST /api/mail/reply is rejected, not proxied', async () => {
     const res = await worker.fetch(new Request('https://x/api/mail/reply'), env(), ctx());
     assert.equal(res.status, 405);
