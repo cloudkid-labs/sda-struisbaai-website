@@ -15,7 +15,7 @@ describe('Struisbaai deployment isolation', () => {
     assert.equal(config.name, 'struisbaai-sda-website');
     assert.equal(config.workers_dev, false);
     assert.equal(config.preview_urls, false);
-    assert.equal(config.vars.GALLERY_WRITES_PAUSED, 'on');
+    assert.equal(config.vars.GALLERY_WRITES_PAUSED, 'off');
     assert.deepEqual(config.routes, [{ pattern: 'sdastruisbaai.co.za', custom_domain: true }]);
     assert.ok(!('send_email' in config));
     assert.deepEqual(config.r2_buckets, [{ binding: 'CMS', bucket_name: 'struisbaai-cms' }]);

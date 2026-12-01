@@ -30,7 +30,7 @@
     }
   },
   "vars": {
-    "GALLERY_WRITES_PAUSED": "on",
+    "GALLERY_WRITES_PAUSED": "off",
     "LIVE_CHECK_CRON": "* 9-12 * * 6",
     "LIVE_CHECK_TZ": "Africa/Johannesburg",
     // Bare hostname: the siteverify response carries no scheme or trailing slash.
