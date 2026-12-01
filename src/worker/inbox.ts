@@ -479,7 +479,7 @@ export function stripQuoted(text: string): string {
  * Files an emailed answer under the website thread it answers, as an inbound
  * message; the thread turns unread and back under New. Matched by the
  * Message-ID of a reply we sent (In-Reply-To / References); failing that, by
- * the visitor's address on a thread we answered, under our reply subject.
+ * the visitor's address on a thread we answered, under our current or legacy reply subject.
  * Returns the thread id, or null when it answers none — such mail is only
  * delivered to the church's mailbox, never shown in Board mail.
  */
@@ -506,8 +506,10 @@ export async function fileInboundAnswer(bucket: R2Bucket, answer: InboundAnswer)
       break;
     }
     const base = (TOPIC_SUBJECT[item.topic] ?? '').toLowerCase();
+    const matchesSubject = (base && subject.includes(base)) ||
+      (item.topic === 'connect' && subject.includes('jou boodskap aan tygerberg sda'));
     const last = ours[ours.length - 1];
-    if (last && item.email?.toLowerCase() === sender && base && subject.includes(base) && (!bySender || last.at > bySender.at)) {
+    if (last && item.email?.toLowerCase() === sender && matchesSubject && (!bySender || last.at > bySender.at)) {
       bySender = { key, id: item.id, at: last.at };
     }
   }

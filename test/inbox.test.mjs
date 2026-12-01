@@ -480,12 +480,20 @@ describe('threads: the board replies, the visitor answers by email', () => {
     assert.equal(awaitingAnswer(JSON.parse(store.get(key))), false);
   });
 
-  test('without the header, the visitor address and our subject still find the thread', async () => {
-    const answered = item({ replies: [{ by: 'boss@example.co.za', at: '2026-10-26T10:00:00.000Z' }] });
-    const { bucket, store } = r2({ [key]: JSON.stringify(answered) });
-    assert.equal(await fileInboundAnswer(bucket, { sender: 'jan@example.co.za', subject: 'RE: Jou boodskap aan Struisbaai SDA', text: 'Ja' }), 'abc-1');
-    assert.equal(JSON.parse(store.get(key)).replies.length, 2);
-  });
+  for (const church of ['Struisbaai', 'Tygerberg']) {
+    test(`without threading headers, the ${church} subject matches only the answering visitor's Connect thread`, async () => {
+      const answered = item({ replies: [{ by: 'boss@example.co.za', at: '2026-10-26T10:00:00.000Z' }] });
+      const bibleKey = key.replace('abc-1', 'bible-1');
+      const bible = item({ id: 'bible-1', topic: 'bible-study', replies: [{ by: 'boss@example.co.za', at: '2026-10-27T10:00:00.000Z' }] });
+      const { bucket, store } = r2({ [key]: JSON.stringify(answered), [bibleKey]: JSON.stringify(bible) });
+      const answer = { sender: 'jan@example.co.za', subject: `RE: Jou boodskap aan ${church} SDA`, text: 'Ja' };
+      assert.equal(await fileInboundAnswer(bucket, { ...answer, sender: 'other@example.co.za' }), null);
+      assert.equal(store.get(key), JSON.stringify(answered));
+      assert.equal(await fileInboundAnswer(bucket, answer), 'abc-1');
+      assert.deepEqual(JSON.parse(store.get(key)).replies.map((r) => r.by), ['boss@example.co.za', answer.sender]);
+      assert.equal(store.get(bibleKey), JSON.stringify(bible));
+    });
+  }
 
   test('anything else is not filed: a thread we never answered, another sender, another subject', async () => {
     const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
