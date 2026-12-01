@@ -45,10 +45,12 @@ export async function storeSent(
     .join('');
   const id = `${Date.now().toString(36)}${rand}`;
   try {
-    await env.SUBMISSIONS.put(
+    const stored = await env.SUBMISSIONS.put(
       `sent/${date.replaceAll('-', '/')}/${at}-${id}.json`,
       JSON.stringify({ ...item, id, at }),
+      { onlyIf: { etagDoesNotMatch: '*' } },
     );
+    if (stored === null) console.error('mailsend: sent key already exists');
   } catch {
     console.error('mailsend: sent store FAILED');
   }

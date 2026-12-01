@@ -6,7 +6,23 @@ import { awaitingAnswer, isUnread } from '../../lib/mailUnread';
 
 type Phase = 'loading' | 'signed-out' | 'ready';
 type View = 'inbox' | 'sent' | 'trash' | 'write';
-type SendOutcome = 'invalid' | 'unauthorised' | 'forbidden' | 'not-allowed' | 'not-configured' | 'send-error' | 'trash' | 'network' | 'restore';
+type StorageOutcome = 'mail-conflict' | 'mailbox-limit';
+type LoadError = StorageOutcome | 'network' | false;
+type SendOutcome = StorageOutcome | 'invalid' | 'unauthorised' | 'forbidden' | 'not-allowed' | 'not-configured' | 'send-error' | 'trash' | 'network' | 'restore';
+
+function storageOutcome(value: unknown): StorageOutcome | null {
+  return value === 'mail-conflict' || value === 'mailbox-limit' ? value : null;
+}
+
+async function readMail<T>(response: Response): Promise<T> {
+  const data = (await response.json()) as T & { outcome?: unknown };
+  if (!response.ok) throw new Error(storageOutcome(data?.outcome) ?? 'network');
+  return data;
+}
+
+function loadError(error: unknown): Exclude<LoadError, false> {
+  return storageOutcome(error instanceof Error && error.message) ?? 'network';
+}
 
 type ThreadReply = { by: string; at: string; body?: string; inbound?: boolean };
 type ThreadSummary = {
@@ -92,7 +108,7 @@ function ThreadSections({
       </thead>
       <tbody>
         {items.map((x) => (
-          <tr key={x.id} className="border-b border-subtle">
+          <tr key={`${x.id}:${x.submittedAt}`} className="border-b border-subtle">
             <td className="py-3 pr-3">
               {isUnread(x) && (
                 <span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-orange align-middle" />
@@ -165,17 +181,17 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
   const [allowedSenders, setAllowedSenders] = useState<string[]>([]);
   const [view, setView] = useState<View>('inbox');
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
-  const [threadsError, setThreadsError] = useState(false);
+  const [threadsError, setThreadsError] = useState<LoadError>(false);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [openThread, setOpenThread] = useState<Thread | null>(null);
-  const [openError, setOpenError] = useState(false);
+  const [openError, setOpenError] = useState<LoadError>(false);
   const [sentItems, setSentItems] = useState<SentSummary[]>([]);
-  const [sentError, setSentError] = useState(false);
+  const [sentError, setSentError] = useState<LoadError>(false);
   const [sentLoading, setSentLoading] = useState(false);
   const [openSentId, setOpenSentId] = useState<string | null>(null);
   const [openSent, setOpenSent] = useState<SentItem | null>(null);
-  const [openSentError, setOpenSentError] = useState(false);
+  const [openSentError, setOpenSentError] = useState<LoadError>(false);
   const [sentThread, setSentThread] = useState<Thread | null>(null);
   const [reply, setReply] = useState('');
   const [replySending, setReplySending] = useState(false);
@@ -194,7 +210,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
   const [error, setError] = useState<SendOutcome | null>(null);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
-  const [trashError, setTrashError] = useState(false);
+  const [trashError, setTrashError] = useState<LoadError>(false);
 
   const topicLabel = (topic: string) =>
     topic === 'bible-study' ? t.topicBibleStudy : topic === 'email' ? 'Email' : t.topicConnect;
@@ -212,6 +228,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
 
   const showView = useCallback((v: View, id: string | null = null) => {
     setView(v);
+    setDeleteError(null);
     setOpenId(v === 'inbox' ? id : null);
     setOpenSentId(v === 'sent' ? id : null);
     const params = new URLSearchParams(window.location.search);
@@ -227,11 +244,10 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
     setThreadsError(false);
     try {
       const res = await fetch('/api/mail/inbox', { cache: 'no-store', headers: { Accept: 'application/json' } });
-      if (!res.ok) throw new Error(String(res.status));
-      const data = (await res.json()) as { items?: ThreadSummary[] };
+      const data = await readMail<{ items?: ThreadSummary[] }>(res);
       setThreads(data.items ?? []);
-    } catch {
-      setThreadsError(true);
+    } catch (error) {
+      setThreadsError(loadError(error));
     } finally {
       setThreadsLoading(false);
     }
@@ -242,11 +258,10 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
     setSentError(false);
     try {
       const res = await fetch('/api/mail/sent', { cache: 'no-store', headers: { Accept: 'application/json' } });
-      if (!res.ok) throw new Error(String(res.status));
-      const data = (await res.json()) as { items?: SentSummary[] };
+      const data = await readMail<{ items?: SentSummary[] }>(res);
       setSentItems(data.items ?? []);
-    } catch {
-      setSentError(true);
+    } catch (error) {
+      setSentError(loadError(error));
     } finally {
       setSentLoading(false);
     }
@@ -256,13 +271,12 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
     setTrashLoading(true);
     setTrashError(false);
     try {
-      const [inboxRes, sentRes] = await Promise.all([
-        fetch('/api/mail/inbox?trashed=1', { cache: 'no-store', headers: { Accept: 'application/json' } }),
-        fetch('/api/mail/sent?trashed=1', { cache: 'no-store', headers: { Accept: 'application/json' } }),
+      const [inbox, sent] = await Promise.all([
+        fetch('/api/mail/inbox?trashed=1', { cache: 'no-store', headers: { Accept: 'application/json' } })
+          .then(readMail<{ items?: ThreadSummary[] }>),
+        fetch('/api/mail/sent?trashed=1', { cache: 'no-store', headers: { Accept: 'application/json' } })
+          .then(readMail<{ items?: SentSummary[] }>),
       ]);
-      if (!inboxRes.ok || !sentRes.ok) throw new Error('trash list');
-      const inbox = (await inboxRes.json()) as { items?: ThreadSummary[] };
-      const sent = (await sentRes.json()) as { items?: SentSummary[] };
       const rows: TrashItem[] = [
         ...(inbox.items ?? []).map((x) => ({
           id: x.id,
@@ -283,8 +297,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
       ];
       rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
       setTrashItems(rows);
-    } catch {
-      setTrashError(true);
+    } catch (error) {
+      setTrashError(loadError(error));
     } finally {
       setTrashLoading(false);
     }
@@ -300,8 +314,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
         const res = await fetch(`/api/mail/sent?id=${encodeURIComponent(id)}`, {
           headers: { Accept: 'application/json' },
         });
-        if (!res.ok) throw new Error(String(res.status));
-        const data = (await res.json()) as { item?: SentItem };
+        const data = await readMail<{ item?: SentItem }>(res);
         setOpenSent(data.item ?? null);
         // Replies read best against the thread they answered: pull the full
         // original so the Sent view carries the whole conversation, not just
@@ -320,8 +333,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
             // half still renders on its own.
           }
         }
-      } catch {
-        setOpenSentError(true);
+      } catch (error) {
+        setOpenSentError(loadError(error));
       }
     },
     [showView],
@@ -338,14 +351,13 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
         const res = await fetch(`/api/mail/message?id=${encodeURIComponent(id)}`, {
           headers: { Accept: 'application/json' },
         });
-        if (!res.ok) throw new Error(String(res.status));
-        const data = (await res.json()) as { item?: Thread };
+        const data = await readMail<{ item?: Thread }>(res);
         setOpenThread(data.item ?? null);
         // Opened is read: the badges drop now, not on the next list load.
         const readAt = data.item?.readAt;
         if (readAt) setThreads((list) => list.map((x) => (x.id === id && !x.readAt ? { ...x, readAt } : x)));
-      } catch {
-        setOpenError(true);
+      } catch (error) {
+        setOpenError(loadError(error));
       }
     },
     [showView],
@@ -430,7 +442,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
       } else if (data.outcome === 'not-configured') {
         setDeleteError('not-configured');
       } else {
-        setDeleteError('trash');
+        setDeleteError(storageOutcome(data.outcome) ?? 'trash');
       }
     } catch {
       setDeleteError('network');
@@ -455,7 +467,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
         void loadTrash();
       } else {
         const data = (await res.json().catch(() => ({}))) as { outcome?: string };
-        setDeleteError(data.outcome === 'forbidden' ? 'forbidden' : 'trash');
+        setDeleteError(storageOutcome(data.outcome) ?? (data.outcome === 'forbidden' ? 'forbidden' : 'restore'));
       }
     } catch {
       setDeleteError('network');
@@ -479,7 +491,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
         setOpenSentId(null);
       } else {
         const data = (await res.json().catch(() => ({}))) as { outcome?: string };
-        setDeleteError(data.outcome === 'forbidden' ? 'forbidden' : 'trash');
+        setDeleteError(storageOutcome(data.outcome) ?? (data.outcome === 'forbidden' ? 'forbidden' : 'trash'));
       }
     } catch {
       setDeleteError('network');
@@ -517,7 +529,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
       } else if (data.outcome === 'not-allowed') {
         setReplyError('not-allowed');
       } else {
-        setReplyError('invalid');
+        setReplyError(storageOutcome(data.outcome) ?? 'invalid');
       }
     } catch {
       setReplyError('network');
@@ -568,8 +580,10 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
     'not-allowed': t.errNotAllowed,
     'not-configured': t.errNotConfigured,
     'send-error': t.errSend,
+    'mail-conflict': t.errMailConflict,
+    'mailbox-limit': t.errMailboxLimit,
     trash: t.errTrash,
-    restore: t.errTrash,
+    restore: t.errRestore,
     network: t.errNetwork,
   };
 
@@ -639,6 +653,12 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                 ))}
               </div>
 
+              {deleteError && view !== 'write' && (
+                <p role="alert" className="mb-3 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
+                  {errorText[deleteError]}
+                </p>
+              )}
+
               {view === 'inbox' && (
                 <div>
                   {threadsLoading && (
@@ -650,8 +670,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                   )}
                   {threadsError && (
                     <div>
-                      <p className="mb-4 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
-                        {t.errNetwork}
+                      <p role="alert" className="mb-4 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
+                        {errorText[threadsError]}
                       </p>
                       <button
                         type="button"
@@ -691,8 +711,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                         {t.backToInbox}
                       </button>
                       {openError && (
-                        <p className="rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
-                          {t.errNetwork}
+                        <p role="alert" className="rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
+                          {errorText[openError]}
                         </p>
                       )}
                       {!openThread && !openError && (
@@ -774,11 +794,6 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                           )}
                           {isAdmin && (
                             <div className="mt-8 border-t border-subtle pt-4">
-                              {deleteError && (
-                                <p className="mb-3 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
-                                  {errorText[deleteError]}
-                                </p>
-                              )}
                               {openThread?.trashedAt ? (
                                 <div className="flex gap-2">
                                   <button
@@ -828,8 +843,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                   )}
                   {sentError && (
                     <div>
-                      <p className="mb-4 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
-                        {t.errNetwork}
+                      <p role="alert" className="mb-4 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
+                        {errorText[sentError]}
                       </p>
                       <button
                         type="button"
@@ -857,7 +872,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                       </thead>
                       <tbody>
                         {sentItems.map((x) => (
-                          <tr key={x.id} className="border-b border-subtle">
+                          <tr key={`${x.id}:${x.at}`} className="border-b border-subtle">
                             <td className="py-3 pr-3">
                               <button
                                 type="button"
@@ -890,8 +905,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                         {t.sentBack}
                       </button>
                       {openSentError && (
-                        <p className="rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
-                          {t.errNetwork}
+                        <p role="alert" className="rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
+                          {errorText[openSentError]}
                         </p>
                       )}
                       {!openSent && !openSentError && (
@@ -970,8 +985,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                   )}
                   {trashError && (
                     <div>
-                      <p className="mb-4 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
-                        {t.errNetwork}
+                      <p role="alert" className="mb-4 rounded-card border border-subtle bg-cream-card px-4 py-3 text-[14.5px] text-slate">
+                        {errorText[trashError]}
                       </p>
                       <button
                         type="button"
@@ -991,7 +1006,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                   {!trashLoading && !trashError && trashItems.length > 0 && (
                     <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                       {trashItems.map((x) => (
-                        <li key={x.id} className="flex h-full min-w-0 flex-col rounded-card-lg border border-subtle bg-cream-card p-5">
+                        <li key={`${x.source}:${x.id}:${x.date}`} className="flex h-full min-w-0 flex-col rounded-card-lg border border-subtle bg-cream-card p-5">
                           <div className="flex min-w-0 items-start justify-between gap-3">
                             <p className="min-w-0 break-words font-bold text-ink">{x.from}</p>
                             <span className="shrink-0 rounded-pill bg-tan px-3 py-1 text-[11px] font-bold uppercase text-slate">

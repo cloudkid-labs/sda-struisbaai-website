@@ -78,6 +78,8 @@ export type BoardCopy = {
   trashInbox: string;
   trashSent: string;
   errTrash: string;
+  errMailConflict: string;
+  errMailboxLimit: string;
   errRestore: string;
   errForbidden: string;
   errNotAllowed: string;
@@ -173,6 +175,8 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     deletingPermanently: 'Verwyder …',
     errForbidden: 'Net admins kan boodskappe uitvee.',
     errTrash: 'Die boodskap kon nie in die vuilbak beland nie. Probeer weer.',
+    errMailConflict: 'Die boodskap kon nie veilig gekies word nie. Geen verandering is gemaak nie.',
+    errMailboxLimit: 'Die posbus is te groot om volledig na te gaan. Kontak die administrateur.',
     errRestore: 'Die boodskap kon nie herstel word nie. Probeer weer.',
     errNotAllowed: 'Jy mag nie as hierdie adres skryf nie.',
     fromLabel: 'Stuur as',
@@ -265,6 +269,8 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     deletingPermanently: 'Deleting …',
     errForbidden: 'Only admins can delete messages.',
     errTrash: 'The message could not be trashed. Try again.',
+    errMailConflict: 'The message could not be selected safely. No change was made.',
+    errMailboxLimit: 'The mailbox is too large to check completely. Contact the administrator.',
     errRestore: 'The message could not be restored. Try again.',
     errNotAllowed: 'You may not send as this address.',
     fromLabel: 'Send as',

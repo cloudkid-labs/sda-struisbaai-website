@@ -14,27 +14,34 @@ const OTHER_FROM = 'tesourier@sdastruisbaai.co.za';
 
 function r2(seed = {}, pageSize = 1000) {
   const store = new Map(Object.entries(seed));
+  const ops = [];
   // Each write gets a new etag, so conditional puts behave as R2's do.
   const etags = new Map([...store.keys()].map((k, i) => [k, `s${i}`]));
   let seq = 0;
   return {
     store,
+    ops,
     bucket: {
       async put(key, value, opts = {}) {
+        ops.push(['put', key, opts.onlyIf]);
         if (opts.onlyIf?.etagMatches && etags.get(key) !== opts.onlyIf.etagMatches) return null;
+        if (opts.onlyIf?.etagDoesNotMatch === '*' && store.has(key)) return null;
         store.set(key, typeof value === 'string' ? value : String(value));
         etags.set(key, `e${++seq}`);
         return { key };
       },
       async get(key) {
+        ops.push(['get', key]);
         const value = store.get(key);
         if (value === undefined) return null;
         return { etag: etags.get(key), async json() { return JSON.parse(value); } };
       },
       async delete(key) {
+        ops.push(['delete', key]);
         store.delete(key);
       },
       async list({ prefix = '', limit = 1000, cursor } = {}) {
+        ops.push(['list', prefix, cursor]);
         const remaining = [...store.keys()].filter((k) => k.startsWith(prefix) && (!cursor || k > cursor)).sort();
         const page = remaining.slice(0, Math.min(limit, pageSize));
         const objects = page.map((key) => ({ key }));
@@ -142,7 +149,7 @@ describe('handleInboxList', () => {
   });
 
   test('returns the latest 100 visible threads even when R2 returns short pages', async () => {
-    const { bucket } = r2(mailSeed('submissions', 104, (id, submittedAt, n) => item({
+    const { bucket, ops } = r2(mailSeed('submissions', 104, (id, submittedAt, n) => item({
       id, submittedAt,
       ...(n === 101 ? { replyFrom: OTHER_FROM } : {}),
       ...(n === 102 ? { trashedAt: submittedAt } : {}),
@@ -152,6 +159,11 @@ describe('handleInboxList', () => {
     const e = env(bucket, { BOARD_SEND_AS: `pa@example.co.za=${BOARD_FROM}` });
     const { items } = await (await handleInboxList(get('/api/mail/inbox', session), e)).json();
     assert.deepEqual(items.map((i) => i.id), Array.from({ length: 100 }, (_, n) => `mail-${100 - n}`));
+    assert.deepEqual(ops.slice(0, 3).map(([op, key, cursor]) => [op, key.split('/').at(-1), cursor?.split('/').at(-1)]), [
+      ['list', '', undefined],
+      ['list', '', '2026-10-25T12:01:39.000Z-mail-99.json'],
+      ['get', '2026-10-25T12:01:43.000Z-mail-103.json', undefined],
+    ]);
     const trashed = await handleInboxList(get('/api/mail/inbox?trashed=1', session), e);
     assert.deepEqual((await trashed.json()).items.map((i) => i.id), ['mail-102']);
     assert.equal((await handleInboxMessage(get('/api/mail/message?id=mail-100', session), e)).status, 200);
@@ -372,6 +384,112 @@ describe('handleInboxTrash', () => {
     const onlyTrashed = await handleInboxList(get('/api/mail/inbox?trashed=1', session), env(bucket));
     assert.equal((await onlyTrashed.json()).items.length, 0);
   });
+
+  test('ordinary admins cannot trash, restore, or permanently delete private mail', async () => {
+    const archive = 'archive@example.co.za';
+    const admin = await signSession('boss@example.co.za', SECRET);
+    const superAdmin = 'super@example.co.za';
+    for (const [handler, request, trashedAt] of [
+      [handleInboxTrash, trash, undefined],
+      [handleInboxTrash, (id, session) => trash(`${id}&restore=1`, session), '2026-10-26T10:00:00.000Z'],
+      [handleInboxDelete, del, '2026-10-26T10:00:00.000Z'],
+    ]) {
+      const { bucket, ops } = r2({
+        [key]: JSON.stringify(item({ trashedAt, email: archive })),
+        [sentKey]: JSON.stringify(sentItem({ trashedAt, to: [archive] })),
+      });
+      const e = env(bucket, { BOARD_ADMIN_EMAILS: `boss@example.co.za,${superAdmin}`,
+        BOARD_SUPER_ADMIN_EMAILS: superAdmin, BOARD_ADMIN_ONLY_EMAILS: archive });
+      const absent = await handler(request('absent', admin), e);
+      assert.equal(absent.status, 404);
+      const expected = await absent.json();
+      for (const id of ['abc-1', 'abc123']) {
+        const res = await handler(request(id, admin), e);
+        assert.equal(res.status, 404);
+        assert.deepEqual(await res.json(), expected);
+      }
+      assert.ok(ops.every(([op]) => op === 'list' || op === 'get'));
+      for (const id of ['abc-1', 'abc123']) {
+        assert.equal((await handler(request(id, await signSession(superAdmin, SECRET)), e)).status, 200);
+      }
+    }
+  });
+
+  test('ambiguous IDs across prefixes and later pages never select a record', async () => {
+    const session = await signSession('boss@example.co.za', SECRET);
+    const archive = 'archive@example.co.za';
+    const hiddenAdmin = await signSession('pa@example.co.za', SECRET);
+    const sentDup = sentKey.replace('-abc123.json', '-abc-1.json');
+    const inboxDup = key.replace('10:00:00.000Z', '11:00:00.000Z');
+    for (const [duplicate, record] of [[sentDup, sentItem({ id: 'abc-1' })], [inboxDup, item()]]) {
+      const { bucket, ops } = r2({ [key]: JSON.stringify(item()), [duplicate]: JSON.stringify(record) }, 1);
+      const e = env(bucket);
+      mockBrevo();
+      const requests = [
+        [handleInboxTrash, trash('abc-1', session)],
+        [handleInboxTrash, trash('abc-1&restore=1', session)],
+        [handleInboxDelete, del('abc-1', session)],
+        [handleInboxMessage, get('/api/mail/message?id=abc-1', session)],
+        [handleInboxReply, post({ id: 'abc-1', body: 'hi' }, session)],
+      ];
+      if (duplicate === sentDup) requests.push([handleInboxSent, get('/api/mail/sent?id=abc-1', session)]);
+      for (const [handler, req] of requests) {
+        const res = await handler(req, e);
+        assert.equal(res.status, 409);
+        assert.deepEqual(await res.json(), { ok: false, outcome: 'mail-conflict' });
+      }
+      assert.equal(brevoCalls.length, 0);
+      assert.ok(ops.every(([op]) => op === 'list' || op === 'get'));
+    }
+    const { bucket, ops } = r2({
+      [key]: JSON.stringify(item()),
+      [sentDup]: JSON.stringify(sentItem({ id: 'abc-1', to: [archive] })),
+    });
+    const e = env(bucket, { BOARD_ADMIN_EMAILS: 'boss@example.co.za,pa@example.co.za',
+      BOARD_SUPER_ADMIN_EMAILS: 'boss@example.co.za', BOARD_ADMIN_ONLY_EMAILS: archive });
+    for (const [handler, req] of [
+      [handleInboxDelete, del('abc-1', hiddenAdmin)],
+      [handleInboxMessage, get('/api/mail/message?id=abc-1', hiddenAdmin)],
+      [handleInboxDelete, del('1', hiddenAdmin)],
+    ]) {
+      const res = await handler(req, e);
+      assert.equal(res.status, 404);
+      assert.deepEqual(await res.json(), { ok: false, outcome: 'invalid', errors: ['id'] });
+    }
+    assert.ok(ops.every(([op]) => op === 'list' || op === 'get'));
+  });
+
+  test('trash does not clobber an in-flight thread update', async () => {
+    const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
+    const put = bucket.put;
+    const updated = item({ replies: [{ by: BOARD_FROM, at: '2026-10-26T10:00:00.000Z', body: 'An answer' }] });
+    bucket.put = async (...args) => {
+      await put(key, JSON.stringify(updated));
+      return put(...args);
+    };
+    const session = await signSession('boss@example.co.za', SECRET);
+    const res = await handleInboxTrash(trash('abc-1', session), env(bucket));
+    assert.equal(res.status, 409);
+    assert.deepEqual(JSON.parse(store.get(key)), updated);
+  });
+
+  test('an incomplete ID scan does not inspect or mutate even its first match', async () => {
+    const archive = 'archive@example.co.za';
+    const { bucket, ops } = r2({
+      [key]: JSON.stringify(item({ email: archive })),
+      ...mailSeed('sent', 948, (id, at) => sentItem({ id, at })),
+    }, 1);
+    const session = await signSession('boss@example.co.za', SECRET);
+    const e = env(bucket, { BOARD_SUPER_ADMIN_EMAILS: 'super@example.co.za', BOARD_ADMIN_ONLY_EMAILS: archive });
+    for (const id of ['abc-1', 'missing']) {
+      ops.length = 0;
+      const res = await handleInboxDelete(del(id, session), e);
+      assert.equal(res.status, 503);
+      assert.deepEqual(await res.json(), { ok: false, outcome: 'mailbox-limit' });
+      assert.equal(ops.length, 948);
+      assert.ok(ops.every(([op]) => op === 'list'));
+    }
+  });
 });
 
 describe('handleInboxSent', () => {
@@ -409,16 +527,18 @@ describe('handleInboxSent', () => {
     assert.equal((await one.json()).item.body, 'Hallo daar');
   });
 
-  test('lists the latest 1,000 visible sent records and handles IDs after the first page', async () => {
+  test('oversized Sent fails explicitly within the budget; later-page ID actions still work', async () => {
     const archive = 'archive@example.co.za';
-    const { bucket } = r2(mailSeed('sent', 1003, (id, at, n) => sentItem({
+    const { bucket, ops } = r2(mailSeed('sent', 1003, (id, at, n) => sentItem({
       id, at, from: n === 1001 ? OTHER_FROM : BOARD_FROM,
       ...(n === 1002 ? { to: [archive] } : {}),
     })));
     const session = await signSession('pa@example.co.za', SECRET);
     const e = env(bucket, { BOARD_SEND_AS: `pa@example.co.za=${BOARD_FROM}`, BOARD_ADMIN_ONLY_EMAILS: archive });
-    const { items } = await (await handleInboxSent(get('/api/mail/sent', session), e)).json();
-    assert.deepEqual(items.map((i) => i.id), Array.from({ length: 1000 }, (_, n) => `mail-${1000 - n}`));
+    const list = await handleInboxSent(get('/api/mail/sent', session), e);
+    assert.equal(list.status, 503);
+    assert.deepEqual(await list.json(), { ok: false, outcome: 'mailbox-limit' });
+    assert.deepEqual(ops, [['list', 'sent/', undefined]]);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000', session), e)).status, 200);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1001', session), e)).status, 404);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1002', session), e)).status, 404);
@@ -432,14 +552,36 @@ describe('handleInboxSent', () => {
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000&trashed=1', session), e)).status, 404);
   });
 
+  test('Sent counts both cursor pages against its body-read budget', async () => {
+    const session = await signSession('boss@example.co.za', SECRET);
+    for (const count of [948, 949]) {
+      const { bucket, ops } = r2(mailSeed('sent', count, (id, at) => sentItem({ id, at })), 500);
+      const res = await handleInboxSent(get('/api/mail/sent', session), env(bucket));
+      assert.equal(ops.filter(([op]) => op === 'list').length, 2);
+      if (count === 948) {
+        assert.equal(res.status, 200);
+        const { items } = await res.json();
+        assert.equal(items.length, count);
+        assert.equal(items[0].id, 'mail-947');
+        assert.equal(items.at(-1).id, 'mail-0');
+        assert.equal(ops.length, 950);
+      } else {
+        assert.equal(res.status, 503);
+        assert.deepEqual(await res.json(), { ok: false, outcome: 'mailbox-limit' });
+        assert.equal(ops.length, 2);
+      }
+    }
+  });
+
   test('a reply files a sent record for the Sent box', async () => {
     mockBrevo();
-    const { bucket, store } = r2({ [key]: JSON.stringify(item()) });
+    const { bucket, store, ops } = r2({ [key]: JSON.stringify(item()) });
     const session = await signSession('boss@example.co.za', SECRET);
     const res = await handleInboxReply(post({ id: 'abc-1', body: 'Dankie' }, session), env(bucket));
     assert.equal(res.status, 200);
     const sentKeys = [...store.keys()].filter((k) => k.startsWith('sent/'));
     assert.equal(sentKeys.length, 1);
+    assert.deepEqual(ops.find(([op, key]) => op === 'put' && key === sentKeys[0])?.[2], { etagDoesNotMatch: '*' });
     const recorded = JSON.parse(store.get(sentKeys[0]));
     assert.equal(recorded.kind, 'reply');
     assert.equal(recorded.threadId, 'abc-1');
@@ -507,14 +649,29 @@ describe('admins can always reply', () => {
 
 describe('threads: the board replies, the visitor answers by email', () => {
   test('inbound reply matching checks later pages before falling back to the sender', async () => {
-    const { bucket } = r2(mailSeed('submissions', 2, (id, submittedAt, n) => item({
+    const { bucket } = r2(mailSeed('submissions', 4, (id, submittedAt, n) => item({
       id, submittedAt,
-      replies: [{ by: BOARD_FROM, at: submittedAt, messageId: `<reply-${n}@example.co.za>` }],
+      replies: n === 0 ? {} : n === 1 ? [null] : [{ by: BOARD_FROM, at: submittedAt, messageId: `<reply-${n}@example.co.za>` }],
     })), 1);
-    assert.equal(await fileInboundAnswer(bucket, {
+    const answer = { sender: 'jan@example.co.za', subject: 'Re: Jou boodskap aan Struisbaai SDA', text: 'Dankie' };
+    assert.equal(await fileInboundAnswer(bucket, { ...answer, inReplyTo: '<reply-2@example.co.za>' }), 'mail-2');
+    assert.equal(await fileInboundAnswer(bucket, answer), 'mail-3');
+    assert.equal(await fileInboundAnswer(bucket, { ...answer, sender: 'other@example.co.za' }), null);
+  });
+
+  test('inbound reply budget exhaustion does not file a provisional sender match', async () => {
+    const { bucket, ops } = r2(mailSeed('submissions', 1001, (id, submittedAt, n) => item({
+      id, submittedAt,
+      replies: n === 0 || n === 1000
+        ? [{ by: BOARD_FROM, at: submittedAt, messageId: `<reply-${n}@example.co.za>` }]
+        : [],
+    })));
+    await assert.rejects(fileInboundAnswer(bucket, {
       sender: 'jan@example.co.za', subject: 'Re: Jou boodskap aan Struisbaai SDA', text: 'Dankie',
-      inReplyTo: '<reply-1@example.co.za>',
-    }), 'mail-1');
+      inReplyTo: '<reply-1000@example.co.za>',
+    }), /scan limit reached/);
+    assert.equal(ops.length, 950);
+    assert.ok(ops.every(([op]) => op === 'list' || op === 'get'));
   });
 
   test('the reply keeps the Message-ID Brevo gave it; the answer is filed under the thread', async () => {

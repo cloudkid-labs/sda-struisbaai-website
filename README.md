@@ -59,6 +59,22 @@ appear without a rebuild.
 
 The church confirmed `sdastruisbaai.co.za` as its production domain, and the default Worker is configured to bind it as a Cloudflare Custom Domain on deployment. The domain must be an active Cloudflare zone without a conflicting CNAME. Contact details, board accounts, social channels, and content also need confirmation before production services are enabled. The extracted site still contains Tygerberg-specific copy and contact values; review and replace those before public launch. Do not add Tygerberg mail addresses, R2 buckets, OAuth accounts, or other infrastructure to this repository.
 
+### Board Mail storage
+
+Only this Worker may write or remove objects under `submissions/` and `sent/`
+in the `SUBMISSIONS` bucket. Do not import, overwrite or reuse keys in those
+prefixes while the Worker is active. R2's Worker binding cannot delete a key
+conditionally. Trash keeps the original object; it is not an expiry policy.
+
+Board Mail caps each scan at 950 R2 list/get operations to leave headroom
+under the [Workers Free internal subrequest limit](https://developers.cloudflare.com/workers/platform/limits/#subrequests).
+Inbox and Sent return `503 mailbox-limit` rather than a partial list.
+Inbox scans can likewise stop filing emailed replies; their normal email
+delivery is separate. At common page sizes a list can reach this limit
+around 950 stored objects, including trash and messages the caller cannot
+see. A retention policy approved by the church or an indexed mailbox is
+needed before that volume; there is no automatic deletion or backfill.
+
 ## Site content
 
 Church-specific content is in `src/data/`; preview-only feature switches are in `src/data/featureFlags.ts`. The extracted copy has not yet been fully adapted for Struisbaai. Treat inherited church names, contact details, social links, and page copy as placeholders until the Struisbaai church confirms them.
