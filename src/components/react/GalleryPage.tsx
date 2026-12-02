@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { GalleryCarousel, GalleryGrid } from '@cloudkid-labs/sda-church-site-core/gallery';
+import { GalleryAlbumGrid, GalleryGrid } from '@cloudkid-labs/sda-church-site-core/gallery';
 import { LanguageProvider, useLanguage } from '../../context/LanguageContext';
 import { galleryCopy } from '../../data/galleryCopy';
 import { readJsonScript } from '../../lib/cms/payload';
@@ -30,7 +30,7 @@ function GalleryContent({ payload }: { payload: GalleryPayload }) {
         </header>
         <div className="[--gallery-card:var(--color-cream-card)] [--gallery-border:var(--color-subtle)] [--gallery-focus:var(--color-navy)]">
           {'galleries' in payload ? (
-            <GalleryCarousel labels={copy} galleries={payload.galleries.map(item => ({
+            <GalleryAlbumGrid labels={copy} galleries={payload.galleries.map(item => ({
               href: href(item.slug), title: item.title[lang], date: item.date, dateLabel: formatDate(item.date),
               cover: image(item.slug, item.cover, 'thumb'),
             }))} />
