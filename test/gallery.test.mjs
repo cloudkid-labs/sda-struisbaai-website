@@ -581,12 +581,12 @@ test('an R2 failure serves the built page or 503, never a 500', async () => {
   assert.equal(detail.headers.get('cache-control'), 'no-store');
 });
 
-test('Publish stays disabled until titles, date, cover and both alt texts are complete', () => {
+test('Publish requires titles, date and cover, not photo text', () => {
   const photo = { id: 'a', width: 320, height: 640, alt: { af: 'Al', en: 'Alt' }, caption: { af: '', en: '' } };
   const draft = { title: { af: 'Titel', en: 'Title' }, date: '2026-11-29', cover: 'a', photos: [photo] };
   assert.equal(galleryPublishable(draft), true);
-  assert.equal(galleryPublishable({ ...draft, photos: [{ ...photo, alt: { af: '', en: 'Alt' } }] }), false, 'empty af alt');
-  assert.equal(galleryPublishable({ ...draft, photos: [{ ...photo, alt: { af: 'Al', en: ' ' } }] }), false, 'blank en alt');
+  assert.equal(galleryPublishable({ ...draft, photos: [{ ...photo, alt: { af: '', en: 'Alt' } }] }), true, 'empty af alt');
+  assert.equal(galleryPublishable({ ...draft, photos: [{ ...photo, alt: { af: 'Al', en: ' ' } }] }), true, 'blank en alt');
   assert.equal(galleryPublishable({ ...draft, cover: 'b' }), false, 'cover not in photos');
   assert.equal(galleryPublishable({ ...draft, title: { af: ' ', en: 'Title' } }), false, 'empty title');
   assert.equal(galleryPublishable({ ...draft, date: '2026-02-31' }), false, 'impossible date');
@@ -605,12 +605,20 @@ test('invalid uploads, failed transforms, retries and conditional writes leave a
   assert.equal((await record(await f.admin('GET'))).draft.photos.length, 0);
   f.fail(false);
   const uploaded = await record(await f.upload(rev, jpeg(1)));
-  const noAlt = await f.admin('PATCH', { rev: uploaded.rev, action: 'publish' });
-  assert.equal(noAlt.status, 400, 'publish needs alt text in both languages');
-  assert.equal((await noAlt.json()).outcome, 'publish-invalid');
   const update = () => f.admin('PUT', { rev: uploaded.rev, draft: uploaded.draft });
   assert.deepEqual((await Promise.all([update(), update()])).map(r => r.status).sort(), [200, 409]);
   const final = await record(await f.admin('GET'));
   assert.equal(final.draft.photos.length, 1);
   assert.equal(final.published, null);
+
+  const { id } = final.draft.photos[0];
+  const saved = await record(await f.admin('PUT', {
+    rev: final.rev, draft: { ...final.draft, photos: [{ id }] },
+  }));
+  const published = await record(await f.admin('PATCH', { rev: saved.rev, action: 'publish' }));
+  assert.deepEqual(published.published.photos[0].alt, { af: '', en: '' });
+  assert.deepEqual(published.published.photos[0].caption, { af: '', en: '' });
+  const page = await f.call('GET', '/gallery/' + slug + '/');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /alt=""/);
 });

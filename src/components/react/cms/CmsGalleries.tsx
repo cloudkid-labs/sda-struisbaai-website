@@ -13,7 +13,7 @@ const labels = {
     slug: 'Kies ’n kort URL-naam met kleinletters, syfers en koppeltekens, byvoorbeeld paasfees-2026.',
     title: 'Titel', date: 'Datum', add: 'Voeg JPEG- of PNG-foto’s by (tot 5 MB elk)',
     upload: 'Laai foto’s op', drop: 'Sleep foto’s hierheen of klik om te kies',
-    alt: 'Alternatiewe teks', caption: 'Onderskrif', cover: 'Voorbladfoto', photo: 'Foto',
+    alt: 'Alternatiewe teks (opsioneel)', caption: 'Onderskrif (opsioneel)', cover: 'Voorbladfoto', photo: 'Foto',
     up: 'Skuif op', down: 'Skuif af', remove: 'Verwyder uit galery', retry: 'Probeer weer',
     save: 'Stoor konsep', publish: 'Publiseer', unpublish: 'Ontpubliseer', view: 'Besoek openbare galery',
     delete: 'Verwyder galery', deleteConfirm: 'Tik die kort URL-naam om te verwyder:',
@@ -24,7 +24,8 @@ const labels = {
     conflict: 'Die galery het intussen verander. Kopieer jou ongestoorde wysigings en herlaai die galery.',
     'upload-rev': 'Herlaai die blad voordat jy foto’s oplaai.',
     invalid: 'Kontroleer die URL-naam, titels, datum en fotobesonderhede.',
-    'publish-invalid': 'Kies ’n voorbladfoto en voeg alternatiewe teks in albei tale by elke foto.',
+    'publish-invalid': 'Vul albei titels in, kies ’n geldige datum en kies ’n voorbladfoto.',
+    paused: 'Galerywysigings is tydelik opgeskort. Probeer later weer.',
     'transform-unavailable': 'Cloudflare kon die foto nie verwerk nie. Probeer weer.',
     'not-configured': 'Galeryberging of Cloudflare Images is nog nie opgestel nie.',
     size: 'Die foto mag hoogstens 5 MB wees.', type: 'Kies ’n geldige JPEG- of PNG-foto.',
@@ -36,7 +37,7 @@ const labels = {
     slug: 'Choose a short URL slug with lowercase letters, numbers and hyphens, for example easter-2026.',
     title: 'Title', date: 'Date', add: 'Add JPEG or PNG photos (up to 5 MB each)',
     upload: 'Upload images', drop: 'Drag photos here or click to choose',
-    alt: 'Alt text', caption: 'Caption', cover: 'Cover photo', photo: 'Photo',
+    alt: 'Alt text (optional)', caption: 'Caption (optional)', cover: 'Cover photo', photo: 'Photo',
     up: 'Move up', down: 'Move down', remove: 'Remove from gallery', retry: 'Retry',
     save: 'Save draft', publish: 'Publish', unpublish: 'Unpublish', view: 'Visit public gallery',
     delete: 'Delete gallery', deleteConfirm: 'Type the slug to confirm:',
@@ -47,7 +48,8 @@ const labels = {
     conflict: 'The gallery changed while you were editing. Copy your unsaved changes and reopen the gallery.',
     'upload-rev': 'Reload the page before uploading photos.',
     invalid: 'Check the slug, titles, date and photo details.',
-    'publish-invalid': 'Choose a cover and add alt text in both languages for every photo.',
+    'publish-invalid': 'Enter both titles, a valid date and a cover photo to publish.',
+    paused: 'Gallery changes are temporarily paused. Try again later.',
     'transform-unavailable': 'Cloudflare could not process the photo. Try again.',
     'not-configured': 'Gallery storage or Cloudflare Images is not configured yet.',
     size: 'Photos must be 5 MB or smaller.', type: 'Choose a valid JPEG or PNG photo.',
@@ -250,7 +252,6 @@ export function CmsGalleries() {
     setDraft({ ...draft, photos, cover: draft.cover === id ? photos[0]?.id ?? '' : draft.cover });
   }
 
-  // The Worker's canPublish, mirrored so the button says what the request would.
   const publishable = galleryPublishable(draft);
   const uploadDisabled = busy || uploadStale || !slugs;
 
@@ -368,6 +369,7 @@ export function CmsGalleries() {
                 </div>
               </fieldset>
             ))}
+            {record && !publishable && <p className="text-sm text-slate">{copy['publish-invalid']}</p>}
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); })}>{copy.save}</button>
               {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{copy.publish}</button>}
