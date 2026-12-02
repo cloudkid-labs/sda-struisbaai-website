@@ -233,7 +233,10 @@ test('CMS upload, publish, draft changes and unpublish govern both HTML and cach
   assert.match(detail, /canonical" href="https:\/\/church\.test\/gallery\/youth-sabbath\/"/);
   assert.doesNotMatch(detail, /<div>Shell/);
   assert.match(detail, /\\u003c\/script>/);
-  assert.match(await (await f.call('GET', '/gallery/')).text(), /href="\/gallery\/youth-sabbath\/"/);
+  const index = await (await f.call('GET', '/gallery/')).text();
+  assert.match(index, /href="\/gallery\/youth-sabbath\/"/);
+  assert.match(index, /class="sda-gallery-album-grid"/);
+  assert.doesNotMatch(index, /class="sda-gallery-track"/);
   const map = await (await f.call('GET', '/sitemap.xml')).text();
   assert.match(map, /<loc>https:\/\/church\.test\/gallery\/youth-sabbath\/<\/loc>/);
 
