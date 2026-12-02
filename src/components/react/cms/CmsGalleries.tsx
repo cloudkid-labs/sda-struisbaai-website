@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { GalleryFeedback } from '@cloudkid-labs/sda-church-site-core/gallery';
+import '@cloudkid-labs/sda-church-site-core/gallery.css';
 import { useLanguage } from '../../../context/LanguageContext';
 import { withBase } from '../../../lib/base';
 import { johannesburgDate } from '../../../lib/cms/time';
@@ -18,6 +20,7 @@ const labels = {
     save: 'Stoor konsep', publish: 'Publiseer', unpublish: 'Ontpubliseer', view: 'Besoek openbare galery',
     delete: 'Verwyder galery', deleteConfirm: 'Tik die kort URL-naam om te verwyder:',
     cancel: 'Kanselleer', deleted: 'Galery verwyder.',
+    saving: 'Stoor tans…', publishing: 'Publiseer tans…', dismiss: 'Sluit kennisgewing',
     saved: 'Konsep gestoor.', live: 'Gepubliseer.', hidden: 'Galery ontpubliseer.',
     working: 'Besig…', ready: 'Gereed', pending: 'Wag', draft: 'Konsep',
     failed: 'Die versoek het misluk. Probeer weer.',
@@ -42,6 +45,7 @@ const labels = {
     save: 'Save draft', publish: 'Publish', unpublish: 'Unpublish', view: 'Visit public gallery',
     delete: 'Delete gallery', deleteConfirm: 'Type the slug to confirm:',
     cancel: 'Cancel', deleted: 'Gallery deleted.',
+    saving: 'Saving…', publishing: 'Publishing…', dismiss: 'Dismiss notification',
     saved: 'Draft saved.', live: 'Published.', hidden: 'Gallery unpublished.',
     working: 'Working…', ready: 'Ready', pending: 'Queued', draft: 'Draft',
     failed: 'The request failed. Try again.',
@@ -106,6 +110,8 @@ export function CmsGalleries() {
   const [uploadStale, setUploadStale] = useState(false);
   const uploadGate = useRef({ busy: false, stale: false });
   const [notice, setNotice] = useState('');
+  const [pendingAction, setPendingAction] = useState<'save' | 'publish' | null>(null);
+  const [actionError, setActionError] = useState('');
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState('');
@@ -130,15 +136,20 @@ export function CmsGalleries() {
     setOpen(true);
   }
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, feedback?: 'save' | 'publish') {
     if (uploadGate.current.busy) return;
     uploadGate.current.busy = true;
     setError('');
     setNotice('');
+    setActionError('');
+    setPendingAction(feedback ?? null);
     setBusy(true);
-    try { await action(); } catch (e) { setError(message(e)); }
-    finally {
+    try { await action(); } catch (e) {
+      if (feedback) setActionError(message(e));
+      else setError(message(e));
+    } finally {
       uploadGate.current.busy = false;
+      setPendingAction(null);
       setBusy(false);
     }
   }
@@ -188,7 +199,7 @@ export function CmsGalleries() {
       if (action === 'publish') load(gallery);
       else setRecord(gallery);
       setNotice(action === 'publish' ? 'live' : 'hidden');
-    });
+    }, action === 'publish' ? 'publish' : undefined);
   }
 
   function removeGallery() {
@@ -253,6 +264,7 @@ export function CmsGalleries() {
   }
 
   const publishable = galleryPublishable(draft);
+  const toast = notice === 'saved' || notice === 'live';
   const uploadDisabled = busy || uploadStale || !slugs;
 
   return (
@@ -262,7 +274,10 @@ export function CmsGalleries() {
       {uploadStale && <p role="alert" className="mb-3 font-bold text-ink">{copy.conflict}</p>}
       {error && !(uploadStale && error === 'conflict') &&
         <p role="alert" className="mb-3 font-bold text-ink">{translate(error)}</p>}
-      {notice && <p role="status" className="mb-3">{translate(notice)}</p>}
+      {notice && !toast && <p role="status" className="mb-3">{translate(notice)}</p>}
+      <GalleryFeedback status={toast ? translate(notice) : undefined}
+        error={actionError ? translate(actionError) : undefined} dismissLabel={copy.dismiss}
+        onDismiss={() => { setNotice(''); setActionError(''); }} />
       <fieldset disabled={busy || !slugs} aria-busy={busy} className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <select aria-label={copy.choose} value={selected} className="rounded-lg border border-subtle bg-white p-2"
@@ -282,6 +297,7 @@ export function CmsGalleries() {
             setUploads([]);
             setError('');
             setNotice('');
+            setActionError('');
             setSelected('');
             load(null);
           }}>{copy.create}</button>
@@ -371,8 +387,8 @@ export function CmsGalleries() {
             ))}
             {record && !publishable && <p className="text-sm text-slate">{copy['publish-invalid']}</p>}
             <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); })}>{copy.save}</button>
-              {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{copy.publish}</button>}
+              <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); }, 'save')}>{pendingAction === 'save' ? copy.saving : copy.save}</button>
+              {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{pendingAction === 'publish' ? copy.publishing : copy.publish}</button>}
               {record?.published && (
                 <>
                   <button type="button" className={buttonSecondary} onClick={() => publication('unpublish')}>{copy.unpublish}</button>
