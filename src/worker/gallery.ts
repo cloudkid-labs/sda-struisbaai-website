@@ -3,7 +3,7 @@ import { audit } from './cmsStore';
 import { MAX_UPLOAD_BYTES } from './cmsMedia';
 import { isValidSlug, isIsoDate } from '../lib/cms/validate';
 import {
-  emptyGalleryText, galleryPhotoUrl,
+  emptyGalleryText, galleryPhotoUrl, galleryPublishable,
   type DraftPhoto, type GalleryDraft, type GalleryRecord, type GallerySummary, type GalleryText,
 } from '../lib/gallery';
 
@@ -108,19 +108,15 @@ function parseDraft(body: Record<string, unknown>, current: GalleryDraft | undef
   for (const photo of photos) {
     if (!photo || typeof photo !== 'object') return null;
     const original = available.get(photo.id);
-    const alt = localized(photo.alt, 240);
-    const caption = localized(photo.caption, 400);
-    if (!original || !alt || !caption) return null;
+    if (!original) return null;
+    const alt = photo.alt === undefined ? original.alt : localized(photo.alt, 240);
+    const caption = photo.caption === undefined ? original.caption : localized(photo.caption, 400);
+    if (!alt || !caption) return null;
     available.delete(photo.id);
     ordered.push({ ...original, alt, caption });
   }
   if (cover !== '' && !ordered.some(photo => photo.id === cover)) return null;
   return { title, date, cover, photos: ordered };
-}
-
-function canPublish(draft: GalleryDraft) {
-  return draft.photos.some(photo => photo.id === draft.cover) &&
-    draft.photos.every(photo => photo.alt.af && photo.alt.en);
 }
 
 async function boundedBytes(request: Request) {
@@ -294,7 +290,7 @@ export async function handleGalleries(
   } else {
     if (!live) return notFound();
     next = { ...live, rev: nextRev };
-    if (input.body.action === 'publish' && canPublish(next.draft)) next.published = next.draft;
+    if (input.body.action === 'publish' && galleryPublishable(next.draft)) next.published = next.draft;
     else if (input.body.action === 'unpublish') next.published = null;
     else return json({ ok: false, outcome: 'publish-invalid' }, 400);
   }
