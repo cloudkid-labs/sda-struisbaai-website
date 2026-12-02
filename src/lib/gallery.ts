@@ -1,6 +1,6 @@
-import { isIsoDate } from './cms/validate';
-
-export type GalleryText = { af: string; en: string };
+import type { GalleryText } from '@cloudkid-labs/sda-church-site-core/gallery-editor';
+export type { GalleryText } from '@cloudkid-labs/sda-church-site-core/gallery-editor';
+export { galleryPublishable } from '@cloudkid-labs/sda-church-site-core/gallery-editor';
 
 export type DraftPhoto = {
   id: string;
@@ -35,12 +35,3 @@ export const galleryPhotoUrl = (slug: string, id: string, size: 'thumb' | 'full'
 
 export const emptyGalleryText = (): GalleryText => ({ af: '', en: '' });
 export const GALLERY_PAYLOAD_ID = 'gallery-payload';
-
-/**
- * Both titles, a valid date and a cover are required. Photo text is optional.
- */
-export function galleryPublishable(draft: GalleryDraft): boolean {
-  return Boolean(draft.title.af.trim() && draft.title.en.trim()) &&
-    isIsoDate(draft.date) &&
-    draft.photos.some(photo => photo.id === draft.cover);
-}

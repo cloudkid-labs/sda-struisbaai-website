@@ -1,10 +1,11 @@
+import { galleryText } from '@cloudkid-labs/sda-church-site-core/gallery-editor';
 import { imageSize, sniffImage, stripImageMetadata } from '../lib/cms/imageMeta';
 import { audit } from './cmsStore';
 import { MAX_UPLOAD_BYTES } from './cmsMedia';
 import { isValidSlug, isIsoDate } from '../lib/cms/validate';
 import {
   emptyGalleryText, galleryPhotoUrl, galleryPublishable,
-  type DraftPhoto, type GalleryDraft, type GalleryRecord, type GallerySummary, type GalleryText,
+  type DraftPhoto, type GalleryDraft, type GalleryRecord, type GallerySummary,
 } from '../lib/gallery';
 
 export type GalleryEnv = { CMS?: R2Bucket; IMAGES?: ImagesBinding };
@@ -90,15 +91,8 @@ export async function publishedGallery(bucket: R2Bucket | undefined, slug: strin
   return (await readLiveRecord(bucket, slug))?.published ?? null;
 }
 
-function localized(input: unknown, max: number): GalleryText | null {
-  if (!input || typeof input !== 'object') return null;
-  const { af, en } = input as Partial<GalleryText>;
-  if (typeof af !== 'string' || typeof en !== 'string' || af.length > max || en.length > max) return null;
-  return { af: af.trim(), en: en.trim() };
-}
-
 function parseDraft(body: Record<string, unknown>, current: GalleryDraft | undefined): GalleryDraft | null {
-  const title = localized(body.title, 120);
+  const title = galleryText(body.title, 120);
   const { date, cover, photos } = body;
   if (!title || !title.af || !title.en || !isIsoDate(date) ||
       typeof cover !== 'string' || !Array.isArray(photos) || photos.length > 200) return null;
@@ -109,8 +103,8 @@ function parseDraft(body: Record<string, unknown>, current: GalleryDraft | undef
     if (!photo || typeof photo !== 'object') return null;
     const original = available.get(photo.id);
     if (!original) return null;
-    const alt = photo.alt === undefined ? original.alt : localized(photo.alt, 240);
-    const caption = photo.caption === undefined ? original.caption : localized(photo.caption, 400);
+    const alt = galleryText(photo.alt, 240, original.alt);
+    const caption = galleryText(photo.caption, 400, original.caption);
     if (!alt || !caption) return null;
     available.delete(photo.id);
     ordered.push({ ...original, alt, caption });
