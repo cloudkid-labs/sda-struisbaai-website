@@ -78,6 +78,18 @@ describe('sendContactEmail configuration', () => {
   const guideNames = [
     'board-mail-sign-in-1-open-menu.png', 'board-mail-sign-in-2-select-sign-in.png', 'board-mail-sign-in-3-continue-with-google.png',
   ];
+  test('renders the full SDA HTML layout with the visitor message on beige', async () => {
+    const message = 'Hello & welcome.\nCan I visit?';
+    assert.equal(await sendContactEmail(baseEnv(), fields({ message }), AT, 'rec-beige'), true);
+    const mail = calls[0].body;
+    assert.match(mail.htmlContent, /^<!doctype html>\s*<html lang="en">/);
+    assert.match(mail.htmlContent, /<td bgcolor="#f6f2e9"[^>]*>\s*<h2[^>]*>Their message<\/h2>\s*<p[^>]*>Hello &amp; welcome\.<br>Can I visit\?/);
+    assert.match(mail.htmlContent, /Consent record: rec-beige/);
+    assert.match(mail.htmlContent, /href="https:\/\/sdastruisbaai\.co\.za\/login"/);
+    assert.ok(mail.textContent.includes(message));
+    assert.ok(!('attachment' in mail));
+  });
+
   test('shows all three hosted guides in order without duplicate file attachments', async () => {
     assert.equal(await sendContactEmail(baseEnv(), fields(), AT), true);
     const mail = calls[0].body;

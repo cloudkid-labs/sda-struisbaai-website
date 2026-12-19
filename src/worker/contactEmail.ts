@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import type { ContactTopic } from './contact';
-import { renderBoardNotification } from '@cloudkid-labs/sda-church-site-core/board-notification';
+import { buildBoardNotification } from './boardNotification.js';
 
 export type ContactEmailEnv = {
   BREVO_API_KEY?: string;
@@ -25,18 +25,13 @@ const SITE = {
   name: 'Struisbaai SDA Church',
   origin: 'https://sdastruisbaai.co.za',
   address: 'Struisbaai Library Hall, Struisbaai',
-  screenshots: [
-    { label: 'Step 1: Open the menu on mobile', path: '/images/login/board-mail-sign-in-1-open-menu.png' },
-    { label: 'Step 2: Select Sign in (Teken in)', path: '/images/login/board-mail-sign-in-2-select-sign-in.png' },
-    { label: 'Step 3: Select Continue with Google', path: '/images/login/board-mail-sign-in-3-continue-with-google.png' },
-  ],
 };
 
 async function sendToBrevo(
   apiKey: string,
   from: string,
   to: string,
-  message: ReturnType<typeof renderBoardNotification>,
+  message: Awaited<ReturnType<typeof buildBoardNotification>>,
   replyTo?: { email: string; name: string },
 ): Promise<boolean> {
   try {
@@ -76,13 +71,12 @@ export async function sendContactEmail(
   )];
   if (!BREVO_API_KEY || !CONTACT_EMAIL_FROM || recipients.length === 0) return false;
 
-  const message = renderBoardNotification(
+  const message = await buildBoardNotification(
     { ...SITE, email: CONTACT_EMAIL_FROM },
     {
       name: fields.name, email: fields.email, phone: fields.phone, message: fields.message,
       topic: TOPIC_LABELS[fields.topic as ContactTopic] ?? 'Enquiry', submittedAt, recordId,
     },
-    { showHostedImages: true },
   );
   const replyTo = fields.email ? { email: fields.email, name: headerSafe(fields.name, 80) } : undefined;
 
