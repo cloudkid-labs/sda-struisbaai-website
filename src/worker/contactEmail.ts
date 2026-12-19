@@ -1,17 +1,18 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import type { ContactTopic } from './contact';
-import { mailHtml, LOGO_REMOTE_URL } from './signature';
+import { boardNotificationUrl, renderBoardNotification } from '@cloudkid-labs/sda-church-site-core/board-notification';
 
 export type ContactEmailEnv = {
   BREVO_API_KEY?: string;
+  ASSETS?: Fetcher;
   CONTACT_EMAIL_TO?: string;
   CONTACT_EMAIL_FROM?: string;
 };
 
 const TOPIC_LABELS: Record<ContactTopic, string> = {
-  connect: 'Gebedsversoek',
-  'bible-study': 'Bybelstudie',
+  connect: 'Prayer request',
+  'bible-study': 'Bible study',
 };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BREVO_TIMEOUT_MS = 10_000;
@@ -21,30 +22,37 @@ function headerSafe(value: string, max: number): string {
   return flattened.length > max ? `${flattened.slice(0, max - 1)}…` : flattened;
 }
 
-function body(fields: Record<string, string>, submittedAt: string, recordId?: string): string {
-  return [
-    'Nuwe versoek vanaf die Struisbaai SDA-webwerf.',
-    '',
-    `Onderwerp: ${TOPIC_LABELS[fields.topic as ContactTopic] ?? fields.topic}`,
-    `Naam: ${fields.name}`,
-    `E-pos: ${fields.email || '(nie verskaf nie)'}`,
-    `Telefoon: ${fields.phone || '(nie verskaf nie)'}`,
-    '',
-    'Boodskap:',
-    fields.message || '(geen boodskap nie)',
-    '',
-    'Toestemming gegee: ja',
-    `Ontvang: ${submittedAt}`,
-    ...(recordId ? [`Toestemmingsrekord: ${recordId}`] : []),
-  ].join('\n');
+const SITE = {
+  name: 'Struisbaai SDA Church',
+  origin: 'https://sdastruisbaai.co.za',
+  address: 'Struisbaai Library Hall, Struisbaai',
+  screenshots: [{
+    label: 'Struisbaai Board Mail sign-in guide',
+    path: '/images/login/struisbaai-board-mail-guide.png',
+  }],
+};
+
+async function loadGuide(assets: Fetcher | undefined): Promise<{ name: string; content: string } | null> {
+  if (!assets) return null;
+  try {
+    const response = await assets.fetch(new Request(boardNotificationUrl(SITE.origin, SITE.screenshots[0].path)));
+    if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'image/png') return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > 2 * 1024 * 1024) return null;
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return { name: 'struisbaai-board-mail-guide.png', content: btoa(binary) };
+  } catch {
+    return null;
+  }
 }
 
 async function sendToBrevo(
   apiKey: string,
   from: string,
   to: string,
-  subject: string,
-  text: string,
+  message: ReturnType<typeof renderBoardNotification>,
+  guide: Awaited<ReturnType<typeof loadGuide>>,
   replyTo?: { email: string; name: string },
 ): Promise<boolean> {
   try {
@@ -52,12 +60,15 @@ async function sendToBrevo(
       method: 'POST',
       headers: { 'api-key': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        sender: { email: from, name: 'Struisbaai SDA Kerk' },
+        sender: { email: from, name: SITE.name },
         to: [{ email: to }],
         ...(replyTo ? { replyTo } : {}),
-        subject,
-        textContent: `${text}\n\n—\nStruisbaai SDA Kerk\n${from}\nStruisbaai Library Hall, Struisbaai\nsdastruisbaai.co.za`,
-        htmlContent: mailHtml(text, from, LOGO_REMOTE_URL),
+        subject: message.subject,
+        textContent: message.text,
+        htmlContent: message.html,
+        // Brevo v3 accepts a downloadable file, not a MIME Content-ID. The
+        // HTML points to the hosted guide and both versions include a link.
+        ...(guide ? { attachment: [guide] } : {}),
       }),
       signal: AbortSignal.timeout(BREVO_TIMEOUT_MS),
     });
@@ -82,15 +93,21 @@ export async function sendContactEmail(
   )];
   if (!BREVO_API_KEY || !CONTACT_EMAIL_FROM || recipients.length === 0) return false;
 
-  const label = TOPIC_LABELS[fields.topic as ContactTopic] ?? 'Navraag';
-  const subject = `${label} — ${headerSafe(fields.name, 60)}`;
-  const text = body(fields, submittedAt, recordId);
+  const message = renderBoardNotification(
+    { ...SITE, email: CONTACT_EMAIL_FROM },
+    {
+      name: fields.name, email: fields.email, phone: fields.phone, message: fields.message,
+      topic: TOPIC_LABELS[fields.topic as ContactTopic] ?? 'Enquiry', submittedAt, recordId,
+    },
+    { showHostedImages: true },
+  );
+  const guide = await loadGuide(env.ASSETS);
   const replyTo = fields.email ? { email: fields.email, name: headerSafe(fields.name, 80) } : undefined;
 
   console.log(`contact send: start recipients=${recipients.length} topic=${fields.topic}`);
   let notified = 0;
   for (const recipient of recipients) {
-    if (await sendToBrevo(BREVO_API_KEY, CONTACT_EMAIL_FROM, recipient, subject, text, replyTo)) notified++;
+    if (await sendToBrevo(BREVO_API_KEY, CONTACT_EMAIL_FROM, recipient, message, guide, replyTo)) notified++;
   }
   console.log(`contact send: notified=${notified} recipients=${recipients.length}`);
   return notified > 0;

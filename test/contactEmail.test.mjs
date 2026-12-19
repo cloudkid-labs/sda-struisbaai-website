@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { strict as assert } from 'node:assert';
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import { sendContactEmail } from '../src/worker/contactEmail.ts';
@@ -60,17 +61,32 @@ describe('sendContactEmail configuration', () => {
     assert.deepEqual(calls.map((call) => call.body.to), [[{ email: 'one@example.co.za' }], [{ email: 'two@example.co.za' }]]);
     assert.ok(calls.every((call) => call.headers['api-key'] === 'test-api-key'));
     const mail = calls[0].body;
-    assert.deepEqual(mail.sender, { email: FROM, name: 'Struisbaai SDA Kerk' });
+    assert.deepEqual(mail.sender, { email: FROM, name: 'Struisbaai SDA Church' });
     assert.deepEqual(mail.replyTo, { email: 'jan@example.co.za', name: 'Jan van Wyk' });
-    assert.match(mail.subject, /Gebedsversoek/);
+    assert.match(mail.subject, /Prayer request/);
     assert.match(mail.textContent, /Hallo, ek wil graag meer weet\./);
-    assert.match(mail.textContent, /Toestemming gegee: ja/);
-    assert.match(mail.textContent, /Toestemmingsrekord: rec-123/);
-    assert.match(mail.textContent, /Struisbaai SDA Kerk/);
+    assert.match(mail.textContent, /Consent given: yes/);
+    assert.match(mail.textContent, /Consent record: rec-123/);
+    assert.match(mail.textContent, /Struisbaai SDA Church/);
     assert.match(mail.textContent, /website@sdastruisbaai\.co\.za/);
-    assert.match(mail.htmlContent, /https:\/\/sdastruisbaai\.co\.za\/oauth-logo\.png/);
-    assert.match(mail.htmlContent, /Struisbaai SDA Kerk/);
+    assert.match(mail.htmlContent, /https:\/\/sdastruisbaai\.co\.za\/images\/login\/struisbaai-board-mail-guide\.png/);
+    assert.match(mail.htmlContent, /Struisbaai SDA Church/);
     assert.doesNotMatch(mail.htmlContent, /Tygerberg|sdatygerberg/i);
+    assert.ok(!('attachment' in mail));
+  });
+
+  test('attaches the church-specific guide and shows its hosted version in HTML', async () => {
+    const bytes = await readFile(new URL('../public/images/login/struisbaai-board-mail-guide.png', import.meta.url));
+    const ASSETS = { async fetch(request) {
+      assert.equal(request.url, 'https://sdastruisbaai.co.za/images/login/struisbaai-board-mail-guide.png');
+      return new Response(bytes, { headers: { 'content-type': 'image/png' } });
+    } };
+    assert.equal(await sendContactEmail(baseEnv({ ASSETS }), fields(), AT), true);
+    const mail = calls[0].body;
+    assert.equal(mail.attachment[0].name, 'struisbaai-board-mail-guide.png');
+    assert.deepEqual(Buffer.from(mail.attachment[0].content, 'base64'), bytes);
+    assert.match(mail.htmlContent, /src="https:\/\/sdastruisbaai\.co\.za\/images\/login\/struisbaai-board-mail-guide\.png"/);
+    assert.match(mail.textContent, /https:\/\/sdastruisbaai\.co\.za\/login/);
   });
 
   test('escapes visitor text in the HTML alternative', async () => {
@@ -81,7 +97,7 @@ describe('sendContactEmail configuration', () => {
 
   test('uses the study label and omits reply-to for phone-only requests', async () => {
     await sendContactEmail(baseEnv({ CONTACT_EMAIL_TO: 'one@example.co.za' }), fields({ topic: 'bible-study', email: '' }), AT);
-    assert.match(calls[0].body.subject, /Bybelstudie/);
+    assert.match(calls[0].body.subject, /Bible study/);
     assert.ok(!('replyTo' in calls[0].body));
   });
 
