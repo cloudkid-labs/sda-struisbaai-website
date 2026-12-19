@@ -26,9 +26,9 @@ const SITE = {
   origin: 'https://sdastruisbaai.co.za',
   address: 'Struisbaai Library Hall, Struisbaai',
   screenshots: [
-    { label: 'Desktop: select Sign in', path: '/images/login/board-mail-login-desktop.png' },
-    { label: 'Mobile, step 1: open the menu', path: '/images/login/board-mail-login-mobile-menu.png' },
-    { label: 'Mobile, step 2: select Sign in', path: '/images/login/board-mail-login-mobile-sign-in.png' },
+    { label: 'Step 1: Open the menu on mobile', path: '/images/login/board-mail-sign-in-1-open-menu.png' },
+    { label: 'Step 2: Select Sign in (Teken in)', path: '/images/login/board-mail-sign-in-2-select-sign-in.png' },
+    { label: 'Step 3: Select Continue with Google', path: '/images/login/board-mail-sign-in-3-continue-with-google.png' },
   ],
 };
 
