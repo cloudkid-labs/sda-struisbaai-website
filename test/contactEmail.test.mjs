@@ -69,14 +69,14 @@ describe('sendContactEmail configuration', () => {
     assert.match(mail.textContent, /Consent record: rec-123/);
     assert.match(mail.textContent, /Struisbaai SDA Church/);
     assert.match(mail.textContent, /website@sdastruisbaai\.co\.za/);
-    assert.match(mail.htmlContent, /https:\/\/sdastruisbaai\.co\.za\/images\/login\/board-mail-login-desktop\.png/);
+    assert.match(mail.htmlContent, /https:\/\/sdastruisbaai\.co\.za\/images\/login\/board-mail-sign-in-1-open-menu\.png/);
     assert.match(mail.htmlContent, /Struisbaai SDA Church/);
     assert.doesNotMatch(mail.htmlContent, /Tygerberg|sdatygerberg/i);
     assert.ok(!('attachment' in mail));
   });
 
   const guideNames = [
-    'board-mail-login-desktop.png', 'board-mail-login-mobile-menu.png', 'board-mail-login-mobile-sign-in.png',
+    'board-mail-sign-in-1-open-menu.png', 'board-mail-sign-in-2-select-sign-in.png', 'board-mail-sign-in-3-continue-with-google.png',
   ];
   test('shows all three hosted guides in order without duplicate file attachments', async () => {
     assert.equal(await sendContactEmail(baseEnv(), fields(), AT), true);
