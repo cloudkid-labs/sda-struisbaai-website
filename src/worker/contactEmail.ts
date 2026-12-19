@@ -95,7 +95,10 @@ export async function sendContactEmail(
 
   const message = renderBoardNotification(
     { ...SITE, email: CONTACT_EMAIL_FROM },
-    { ...fields, topic: TOPIC_LABELS[fields.topic as ContactTopic] ?? 'Enquiry', submittedAt, recordId },
+    {
+      name: fields.name, email: fields.email, phone: fields.phone, message: fields.message,
+      topic: TOPIC_LABELS[fields.topic as ContactTopic] ?? 'Enquiry', submittedAt, recordId,
+    },
     { showHostedImages: true },
   );
   const guide = await loadGuide(env.ASSETS);
