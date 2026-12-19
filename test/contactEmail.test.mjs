@@ -69,24 +69,50 @@ describe('sendContactEmail configuration', () => {
     assert.match(mail.textContent, /Consent record: rec-123/);
     assert.match(mail.textContent, /Struisbaai SDA Church/);
     assert.match(mail.textContent, /website@sdastruisbaai\.co\.za/);
-    assert.match(mail.htmlContent, /https:\/\/sdastruisbaai\.co\.za\/images\/login\/struisbaai-board-mail-guide\.png/);
+    assert.match(mail.htmlContent, /https:\/\/sdastruisbaai\.co\.za\/images\/login\/board-mail-login-desktop\.png/);
     assert.match(mail.htmlContent, /Struisbaai SDA Church/);
     assert.doesNotMatch(mail.htmlContent, /Tygerberg|sdatygerberg/i);
     assert.ok(!('attachment' in mail));
   });
 
-  test('attaches the church-specific guide and shows its hosted version in HTML', async () => {
-    const bytes = await readFile(new URL('../public/images/login/struisbaai-board-mail-guide.png', import.meta.url));
+  const guideNames = [
+    'board-mail-login-desktop.png', 'board-mail-login-mobile-menu.png', 'board-mail-login-mobile-sign-in.png',
+  ];
+  async function guideBytes(name) {
+    return readFile(new URL(`../public/images/login/${name}`, import.meta.url));
+  }
+
+  test('shows all three hosted guides in the email and attaches the original PNGs in order', async () => {
     const ASSETS = { async fetch(request) {
-      assert.equal(request.url, 'https://sdastruisbaai.co.za/images/login/struisbaai-board-mail-guide.png');
-      return new Response(bytes, { headers: { 'content-type': 'image/png' } });
+      const { origin, pathname } = new URL(request.url);
+      assert.equal(origin, 'https://sdastruisbaai.co.za');
+      const name = pathname.split('/').at(-1);
+      assert.ok(guideNames.includes(name));
+      return new Response(await guideBytes(name), { headers: { 'content-type': 'image/png' } });
     } };
     assert.equal(await sendContactEmail(baseEnv({ ASSETS }), fields(), AT), true);
     const mail = calls[0].body;
-    assert.equal(mail.attachment[0].name, 'struisbaai-board-mail-guide.png');
-    assert.deepEqual(Buffer.from(mail.attachment[0].content, 'base64'), bytes);
-    assert.match(mail.htmlContent, /src="https:\/\/sdastruisbaai\.co\.za\/images\/login\/struisbaai-board-mail-guide\.png"/);
+    assert.deepEqual(mail.attachment.map(({ name }) => name), guideNames);
+    for (const { name, content } of mail.attachment) {
+      const url = `https://sdastruisbaai.co.za/images/login/${name}`;
+      assert.deepEqual(Buffer.from(content, 'base64'), await guideBytes(name));
+      assert.ok(mail.htmlContent.includes(`src="${url}"`));
+      assert.ok(mail.htmlContent.includes(`href="${url}"`));
+      assert.ok(mail.textContent.includes(url));
+    }
     assert.match(mail.textContent, /https:\/\/sdastruisbaai\.co\.za\/login/);
+  });
+
+  test('still links all guides if one image cannot be attached', async () => {
+    const ASSETS = { async fetch(request) {
+      const name = new URL(request.url).pathname.split('/').at(-1);
+      if (name === guideNames[0]) return new Response(null, { status: 404 });
+      return new Response(await guideBytes(name), { headers: { 'content-type': 'image/png' } });
+    } };
+    assert.equal(await sendContactEmail(baseEnv({ ASSETS }), fields(), AT), true);
+    const mail = calls[0].body;
+    assert.deepEqual(mail.attachment.map(({ name }) => name), guideNames.slice(1));
+    assert.ok(guideNames.every((name) => mail.textContent.includes(name)));
   });
 
   test('escapes visitor text in the HTML alternative', async () => {
