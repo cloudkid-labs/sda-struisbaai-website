@@ -1,11 +1,10 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import type { ContactTopic } from './contact';
-import { boardNotificationUrl, renderBoardNotification } from '@cloudkid-labs/sda-church-site-core/board-notification';
+import { renderBoardNotification } from '@cloudkid-labs/sda-church-site-core/board-notification';
 
 export type ContactEmailEnv = {
   BREVO_API_KEY?: string;
-  ASSETS?: Fetcher;
   CONTACT_EMAIL_TO?: string;
   CONTACT_EMAIL_FROM?: string;
 };
@@ -33,33 +32,11 @@ const SITE = {
   ],
 };
 
-type GuideAttachment = { name: string; content: string };
-
-async function loadGuides(assets: Fetcher | undefined): Promise<GuideAttachment[]> {
-  if (!assets) return [];
-  const results = await Promise.all(SITE.screenshots.map(async ({ path }) => {
-    try {
-      const response = await assets.fetch(new Request(boardNotificationUrl(SITE.origin, path)));
-      if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'image/png') return null;
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length === 0 || bytes.length > 2 * 1024 * 1024) return null;
-      let binary = '';
-      for (const byte of bytes) binary += String.fromCharCode(byte);
-      const name = path.split('/').at(-1);
-      return name ? { name, content: btoa(binary) } : null;
-    } catch {
-      return null;
-    }
-  }));
-  return results.filter((file) => file !== null);
-}
-
 async function sendToBrevo(
   apiKey: string,
   from: string,
   to: string,
   message: ReturnType<typeof renderBoardNotification>,
-  guides: GuideAttachment[],
   replyTo?: { email: string; name: string },
 ): Promise<boolean> {
   try {
@@ -73,9 +50,8 @@ async function sendToBrevo(
         subject: message.subject,
         textContent: message.text,
         htmlContent: message.html,
-        // Brevo v3 accepts a downloadable file, not a MIME Content-ID. The
-        // HTML points to the hosted guide and both versions include a link.
-        ...(guides.length ? { attachment: guides } : {}),
+        // Hosted images already appear in the HTML. Do not add duplicate
+        // downloadable copies; both formats retain direct image links.
       }),
       signal: AbortSignal.timeout(BREVO_TIMEOUT_MS),
     });
@@ -108,13 +84,12 @@ export async function sendContactEmail(
     },
     { showHostedImages: true },
   );
-  const guides = await loadGuides(env.ASSETS);
   const replyTo = fields.email ? { email: fields.email, name: headerSafe(fields.name, 80) } : undefined;
 
   console.log(`contact send: start recipients=${recipients.length} topic=${fields.topic}`);
   let notified = 0;
   for (const recipient of recipients) {
-    if (await sendToBrevo(BREVO_API_KEY, CONTACT_EMAIL_FROM, recipient, message, guides, replyTo)) notified++;
+    if (await sendToBrevo(BREVO_API_KEY, CONTACT_EMAIL_FROM, recipient, message, replyTo)) notified++;
   }
   console.log(`contact send: notified=${notified} recipients=${recipients.length}`);
   return notified > 0;
