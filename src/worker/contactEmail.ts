@@ -1,11 +1,10 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import type { ContactTopic } from './contact';
-import { boardNotificationUrl, renderBoardNotification } from '@cloudkid-labs/sda-church-site-core/board-notification';
+import { renderBoardNotification } from '@cloudkid-labs/sda-church-site-core/board-notification';
 
 export type ContactEmailEnv = {
   BREVO_API_KEY?: string;
-  ASSETS?: Fetcher;
   CONTACT_EMAIL_TO?: string;
   CONTACT_EMAIL_FROM?: string;
 };
@@ -26,33 +25,18 @@ const SITE = {
   name: 'Struisbaai SDA Church',
   origin: 'https://sdastruisbaai.co.za',
   address: 'Struisbaai Library Hall, Struisbaai',
-  screenshots: [{
-    label: 'Struisbaai Board Mail sign-in guide',
-    path: '/images/login/struisbaai-board-mail-guide.png',
-  }],
+  screenshots: [
+    { label: 'Desktop: select Sign in', path: '/images/login/board-mail-login-desktop.png' },
+    { label: 'Mobile, step 1: open the menu', path: '/images/login/board-mail-login-mobile-menu.png' },
+    { label: 'Mobile, step 2: select Sign in', path: '/images/login/board-mail-login-mobile-sign-in.png' },
+  ],
 };
-
-async function loadGuide(assets: Fetcher | undefined): Promise<{ name: string; content: string } | null> {
-  if (!assets) return null;
-  try {
-    const response = await assets.fetch(new Request(boardNotificationUrl(SITE.origin, SITE.screenshots[0].path)));
-    if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'image/png') return null;
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length === 0 || bytes.length > 2 * 1024 * 1024) return null;
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return { name: 'struisbaai-board-mail-guide.png', content: btoa(binary) };
-  } catch {
-    return null;
-  }
-}
 
 async function sendToBrevo(
   apiKey: string,
   from: string,
   to: string,
   message: ReturnType<typeof renderBoardNotification>,
-  guide: Awaited<ReturnType<typeof loadGuide>>,
   replyTo?: { email: string; name: string },
 ): Promise<boolean> {
   try {
@@ -66,9 +50,8 @@ async function sendToBrevo(
         subject: message.subject,
         textContent: message.text,
         htmlContent: message.html,
-        // Brevo v3 accepts a downloadable file, not a MIME Content-ID. The
-        // HTML points to the hosted guide and both versions include a link.
-        ...(guide ? { attachment: [guide] } : {}),
+        // Hosted images already appear in the HTML. Do not add duplicate
+        // downloadable copies; both formats retain direct image links.
       }),
       signal: AbortSignal.timeout(BREVO_TIMEOUT_MS),
     });
@@ -101,13 +84,12 @@ export async function sendContactEmail(
     },
     { showHostedImages: true },
   );
-  const guide = await loadGuide(env.ASSETS);
   const replyTo = fields.email ? { email: fields.email, name: headerSafe(fields.name, 80) } : undefined;
 
   console.log(`contact send: start recipients=${recipients.length} topic=${fields.topic}`);
   let notified = 0;
   for (const recipient of recipients) {
-    if (await sendToBrevo(BREVO_API_KEY, CONTACT_EMAIL_FROM, recipient, message, guide, replyTo)) notified++;
+    if (await sendToBrevo(BREVO_API_KEY, CONTACT_EMAIL_FROM, recipient, message, replyTo)) notified++;
   }
   console.log(`contact send: notified=${notified} recipients=${recipients.length}`);
   return notified > 0;
