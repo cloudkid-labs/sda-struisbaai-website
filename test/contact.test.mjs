@@ -220,10 +220,10 @@ describe('handleContact delivery — C-31, C-34', () => {
     const record = JSON.parse(store.puts[0].body);
     assert.deepEqual(sent.map((call) => call.body.to[0].email), ['one@church.test', 'two@church.test']);
     assert.ok(sent.every((call) => call.body.to.length === 1));
-    assert.match(sent[0].body.subject, /Gebedsversoek/);
-    assert.match(sent[0].body.textContent, new RegExp(`Toestemmingsrekord: ${record.id}`));
+    assert.match(sent[0].body.subject, /Prayer request/);
+    assert.match(sent[0].body.textContent, new RegExp(`Consent record: ${record.id}`));
     assert.match(sent[0].body.textContent, /Hallo/);
-    assert.match(sent[0].body.textContent, /Struisbaai SDA Kerk/);
+    assert.match(sent[0].body.textContent, /Struisbaai SDA Church/);
   });
 
   test('one recipient gets one notification', async () => {
@@ -231,7 +231,7 @@ describe('handleContact delivery — C-31, C-34', () => {
     const json = await (await handleContact(post(goodBody()), env)).json();
     assert.equal(json.outcome, 'forwarded');
     assert.equal(sent.length, 1);
-    assert.match(sent[0].body.textContent, /Gebedsversoek/);
+    assert.match(sent[0].body.textContent, /Prayer request/);
   });
 
   test('the inbox copy lands in SUBMISSIONS with the full message — C-69', async () => {
