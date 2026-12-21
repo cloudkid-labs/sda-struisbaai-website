@@ -76,6 +76,8 @@ const CSP = [
   "default-src 'self'",
   "base-uri 'self'",
   "object-src 'none'",
+  // Published clips and logged-in gallery previews are served by the same Worker.
+  "media-src 'self'",
   // Same-origin: the homepage frames /map/, and nothing else may frame us.
   "frame-ancestors 'self'",
   "form-action 'self'",

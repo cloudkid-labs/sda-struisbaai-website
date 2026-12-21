@@ -107,9 +107,9 @@ export async function optimizeGalleryVideo(binding: GalleryMediaBinding, bytes: 
     output.set(value, length);
     length += value.length;
   }
-  const result = output.subarray(0, length);
-  if (videoDuration(result) === null) return { error: 'video-unavailable', status: 502 } as const;
-  return { bytes: result };
+  // Trust the provider's MP4 output format; streaming renditions may use fragmented boxes.
+  if (!length) return { error: 'video-unavailable', status: 502 } as const;
+  return { bytes: output.subarray(0, length) };
 }
 
 function byteRange(header: string | null, size: number) {

@@ -345,6 +345,17 @@ export async function handleGalleries(
   }
   const written = await writeRecord(bucket, next, current);
   if (!written) return conflict();
+  if (live) {
+    // A removed draft clip remains playable until the published snapshot no longer references it.
+    // After CAS, removed UUIDs cannot be reintroduced: edits can only select from the current draft.
+    const referenced = new Set([...(next.draft.videos ?? []), ...(next.published?.videos ?? [])].map(clip => clip.id));
+    const retired = [...new Set([...(live.draft.videos ?? []), ...(live.published?.videos ?? [])].map(clip => clip.id))]
+      .filter(id => !referenced.has(id));
+    if (retired.length) {
+      await bucket.delete(retired.map(id => galleryVideoPrefix(live) + id + '.mp4'))
+        .catch(error => console.error('gallery: removed video cleanup failed', error));
+    }
+  }
   const action = request.method === 'PUT'
     ? (live ? 'gallery.save' : 'gallery.create')
     : (next.published ? 'gallery.publish' : 'gallery.unpublish');

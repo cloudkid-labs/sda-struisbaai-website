@@ -726,7 +726,12 @@ test('video upload validates editor, origin, duration and streamed size; clips u
   assert.equal(head.headers.get('Content-Length'), String(optimized.length));
   assert.equal(await head.text(), '');
 
-  const unpublished = await record(await f.admin('PATCH', { rev: published.rev, action: 'unpublish' }));
+  const removed = await record(await f.admin('PUT', { rev: published.rev, draft: { ...published.draft, videos: [] } }));
+  assert.equal((await ranged('bytes=0-')).status, 206);
+  assert.equal((await f.admin('GET', undefined, draftClip)).status, 404);
+  assert.equal(f.bucket.keys().some(key => key.startsWith('galleries/videos/')), true);
+  const unpublished = await record(await f.admin('PATCH', { rev: removed.rev, action: 'unpublish' }));
+  assert.equal(f.bucket.keys().some(key => key.startsWith('galleries/videos/')), false);
   assert.equal((await ranged('bytes=0-')).status, 404);
   assert.equal((await f.admin('PATCH', { rev: unpublished.rev, action: 'delete' })).status, 200);
   assert.equal(f.bucket.keys().some(key => key.startsWith('galleries/videos/')), false);
