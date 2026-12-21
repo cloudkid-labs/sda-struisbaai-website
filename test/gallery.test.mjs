@@ -625,3 +625,109 @@ test('invalid uploads, failed transforms, retries and conditional writes leave a
   assert.equal(page.status, 200);
   assert.match(await page.text(), /alt=""/);
 });
+
+function sampleMp4(seconds = 1) {
+  const box = (kind, ...payloads) => {
+    const payload = Buffer.concat(payloads);
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(8 + payload.length);
+    header.write(kind, 4);
+    return Buffer.concat([header, payload]);
+  };
+  const mvhd = Buffer.alloc(20);
+  mvhd.writeUInt32BE(1000, 12);
+  mvhd.writeUInt32BE(seconds * 1000, 16);
+  const handler = Buffer.alloc(12);
+  handler.write('vide', 8);
+  return box('file',
+    box('ftyp', Buffer.from('isom\0\0\0\0isom')),
+    box('moov', box('mvhd', mvhd), box('trak', box('mdia', box('hdlr', handler)))),
+    box('mdat', Buffer.from([1, 2, 3, 4])),
+  ).subarray(8);
+}
+
+test('video upload validates editor, origin, duration and streamed size; clips use the transformed bytes', async () => {
+  const f = await fixture();
+  const initial = await record(await f.admin('PUT', { rev: 0, draft: f.draft }));
+  const withPhoto = await record(await f.upload(initial.rev, jpeg(1)));
+  const endpoint = uploadApi(withPhoto.rev) + '&kind=video';
+  const video = sampleMp4(2);
+  const optimized = sampleMp4(1);
+  let calls = 0;
+  assert.equal((await f.admin('POST', video, endpoint)).status, 503);
+  f.env.MEDIA = { input(bytes) {
+    calls++;
+    return { transform(options) {
+      assert.deepEqual(options, { width: 960, height: 540, fit: 'scale-down' });
+      return { output(opts) {
+        assert.deepEqual(opts, { mode: 'video', duration: '60s' });
+        return { async response() {
+          assert.deepEqual(Buffer.from(await new Response(bytes).arrayBuffer()), video);
+          return new Response(optimized, { headers: { 'Content-Type': 'video/mp4' } });
+        } };
+      } };
+    } };
+  } };
+
+  assert.equal((await f.call('POST', endpoint, video)).status, 401);
+  assert.equal((await f.call('POST', endpoint, video, { auth: true, from: 'https://other.test' })).status, 403);
+  assert.equal((await f.admin('POST', jpeg(1), endpoint)).status, 415);
+  assert.equal((await f.admin('POST', video.subarray(0, 20), endpoint)).status, 415);
+  assert.equal((await f.admin('POST', sampleMp4(61), endpoint)).status, 400);
+  const large = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1024 * 1024)); } });
+  assert.equal((await f.admin('POST', large, endpoint)).status, 413);
+  assert.equal(calls, 0);
+
+  const withClip = await record(await f.admin('POST', video, endpoint));
+  assert.equal(calls, 1);
+  assert.deepEqual(withClip.draft.photos, withPhoto.draft.photos);
+  const [{ id }] = withClip.draft.videos;
+  const publicClip = '/media/gallery/' + slug + '/' + id + '/clip.mp4';
+  const draftClip = '/api/cms/gallery-video?slug=' + slug + '&id=' + id;
+  assert.equal((await f.call('GET', publicClip)).status, 404);
+  assert.equal((await f.call('GET', draftClip)).status, 401);
+  const preview = await f.admin('GET', undefined, draftClip);
+  assert.equal(preview.status, 200);
+  assert.deepEqual(Buffer.from(await preview.arrayBuffer()), optimized);
+
+  const videoCaption = { af: 'Welkom', en: 'Welcome' };
+  const edited = await record(await f.admin('PUT', {
+    rev: withClip.rev, draft: { ...withClip.draft, videos: [{ id, caption: videoCaption }] },
+  }));
+  const published = await publishUpload(f, edited);
+  const page = await (await f.call('GET', '/gallery/' + slug + '/')).text();
+  assert.match(page, /<video[^>]+controls=""[^>]+preload="none"/);
+  assert.match(page, /poster="[^"]+thumb\.webp"/);
+  assert.match(page, /<source src="[^"]+clip\.mp4" type="video\/mp4"/);
+  assert.doesNotMatch(page, /autoplay=/);
+  assert.match(page, /<figcaption[^>]*>Welkom<\/figcaption>/);
+
+  function ranged(range, method = 'GET', ifRange) {
+    return worker.fetch(new Request(origin + publicClip, {
+      method, headers: { Range: range, ...(ifRange && { 'If-Range': ifRange }) },
+    }), f.env, { waitUntil() {} });
+  }
+  const full = await f.call('GET', publicClip);
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('Content-Type'), 'video/mp4');
+  assert.equal(full.headers.get('Cache-Control'), 'no-store');
+  assert.equal(full.headers.get('Accept-Ranges'), 'bytes');
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), optimized);
+  const partial = await ranged('bytes=2-8');
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get('Content-Range'), 'bytes 2-8/' + optimized.length);
+  assert.deepEqual(Buffer.from(await partial.arrayBuffer()), optimized.subarray(2, 9));
+  assert.deepEqual(Buffer.from(await (await ranged('bytes=-3')).arrayBuffer()), optimized.subarray(-3));
+  assert.deepEqual(Buffer.from(await (await ranged('bytes=2-')).arrayBuffer()), optimized.subarray(2));
+  assert.equal((await ranged('bytes=99999-')).status, 416);
+  assert.equal((await ranged('bytes=1-2', 'GET', '"stale"')).status, 200);
+  const head = await ranged('bytes=1-2', 'HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), String(optimized.length));
+  assert.equal(await head.text(), '');
+
+  const unpublished = await record(await f.admin('PATCH', { rev: published.rev, action: 'unpublish' }));
+  assert.equal((await ranged('bytes=0-')).status, 404);
+  assert.equal((await f.admin('PATCH', { rev: unpublished.rev, action: 'delete' })).status, 200);
+  assert.equal(f.bucket.keys().some(key => key.startsWith('galleries/videos/')), false);
+});

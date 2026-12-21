@@ -36,7 +36,7 @@ import { destinationsInUse, profileRoute, settingsRoute, type SettingsEnv } from
  * and only to a signed-in board member.
  */
 
-import { handleGalleries, serveDraftGalleryPhoto, type GalleryEnv } from './gallery';
+import { handleGalleries, serveDraftGalleryPhoto, serveDraftGalleryVideo, type GalleryEnv } from './gallery';
 
 export type CmsEnv = AuthEnv & CmsStoreEnv & MediaEnv & SettingsEnv & GalleryEnv & { GALLERY_WRITES_PAUSED?: string };
 
@@ -302,6 +302,8 @@ export async function handleCms(request: Request, env: CmsEnv): Promise<Response
         return json({ ok: false, outcome: 'paused' }, 503);
       }
       return handleGalleries(request, env, g.bucket, g.email, current => readBody(current, 2 * 1024 * 1024));
+    case '/api/cms/gallery-video':
+      return serveDraftGalleryVideo(request, g.bucket);
     case '/api/cms/gallery-photo':
       return serveDraftGalleryPhoto(request, g.bucket);
     case '/api/cms/events':

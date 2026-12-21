@@ -10,11 +10,18 @@ export type DraftPhoto = {
   caption: GalleryText;
 };
 
+export const MAX_GALLERY_VIDEO_MB = 25;
+export const MAX_GALLERY_VIDEO_SECONDS = 60;
+export const MAX_GALLERY_VIDEOS = 12;
+
+export type DraftVideo = { id: string; caption: GalleryText };
+
 export type GalleryDraft = {
   title: GalleryText;
   date: string;
   cover: string;
   photos: DraftPhoto[];
+  videos?: DraftVideo[];
 };
 
 export type GalleryRecord = {
@@ -32,6 +39,9 @@ export type GalleryPayload =
 
 export const galleryPhotoUrl = (slug: string, id: string, size: 'thumb' | 'full') =>
   '/media/gallery/' + slug + '/' + id + '/' + size + '.webp';
+
+export const galleryVideoUrl = (slug: string, id: string) =>
+  '/media/gallery/' + slug + '/' + id + '/clip.mp4';
 
 export const emptyGalleryText = (): GalleryText => ({ af: '', en: '' });
 export const GALLERY_PAYLOAD_ID = 'gallery-payload';

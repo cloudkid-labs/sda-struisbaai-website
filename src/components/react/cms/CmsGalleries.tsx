@@ -4,7 +4,7 @@ import '@cloudkid-labs/sda-church-site-core/gallery.css';
 import { useLanguage } from '../../../context/LanguageContext';
 import { withBase } from '../../../lib/base';
 import { johannesburgDate } from '../../../lib/cms/time';
-import { emptyGalleryText, galleryPublishable, type GalleryDraft, type GalleryRecord, type GalleryText } from '../../../lib/gallery';
+import { emptyGalleryText, galleryPublishable, MAX_GALLERY_VIDEO_MB, MAX_GALLERY_VIDEO_SECONDS, MAX_GALLERY_VIDEOS, type GalleryDraft, type GalleryRecord, type GalleryText } from '../../../lib/gallery';
 import { isValidSlug } from '../../../lib/cms/validate';
 import { buttonAdd, buttonDanger, buttonPrimary, buttonSecondary, cardClass } from './ui';
 
@@ -14,7 +14,12 @@ const labels = {
     loading: 'Laai tans…', slugLabel: 'Kort URL-naam', slugHelp: 'Gebruik kleinletters, syfers en koppeltekens.',
     slug: 'Kies ’n kort URL-naam met kleinletters, syfers en koppeltekens, byvoorbeeld paasfees-2026.',
     title: 'Titel', date: 'Datum', add: 'Voeg JPEG- of PNG-foto’s by (tot 5 MB elk)',
-    upload: 'Laai foto’s op', drop: 'Sleep foto’s hierheen of klik om te kies',
+    upload: 'Laai foto’s en video’s op', drop: 'Sleep lêers hierheen of klik om te kies',
+    addVideo: `MP4-video’s: hoogstens ${MAX_GALLERY_VIDEO_SECONDS} sekondes en ${MAX_GALLERY_VIDEO_MB} MB elk.`,
+    video: 'Video', 'video-unavailable': 'Die video kon nie verwerk word nie. Probeer weer.',
+    'video-limit': `Hierdie galery kan hoogstens ${MAX_GALLERY_VIDEOS} video’s bevat.`,
+    'video-type': 'Kies ’n geldige MP4-video.', 'video-duration': 'Verkort die video en probeer weer.',
+    'video-size': 'Die video is te groot.',
     alt: 'Alternatiewe teks (opsioneel)', caption: 'Onderskrif (opsioneel)', cover: 'Voorbladfoto', photo: 'Foto',
     up: 'Skuif op', down: 'Skuif af', remove: 'Verwyder uit galery', retry: 'Probeer weer',
     save: 'Stoor konsep', publish: 'Publiseer', unpublish: 'Ontpubliseer', view: 'Besoek openbare galery',
@@ -39,7 +44,12 @@ const labels = {
     loading: 'Loading…', slugLabel: 'URL slug', slugHelp: 'Use lowercase letters, numbers and hyphens.',
     slug: 'Choose a short URL slug with lowercase letters, numbers and hyphens, for example easter-2026.',
     title: 'Title', date: 'Date', add: 'Add JPEG or PNG photos (up to 5 MB each)',
-    upload: 'Upload images', drop: 'Drag photos here or click to choose',
+    upload: 'Upload photos and videos', drop: 'Drag files here or click to choose',
+    addVideo: `MP4 clips: up to ${MAX_GALLERY_VIDEO_SECONDS} seconds and ${MAX_GALLERY_VIDEO_MB} MB each.`,
+    video: 'Video', 'video-unavailable': 'The video could not be processed. Try again.',
+    'video-limit': `A gallery can hold up to ${MAX_GALLERY_VIDEOS} videos.`,
+    'video-type': 'Choose a valid MP4 video.', 'video-duration': 'Trim the video and try again.',
+    'video-size': 'The video is too large.',
     alt: 'Alt text (optional)', caption: 'Caption (optional)', cover: 'Cover photo', photo: 'Photo',
     up: 'Move up', down: 'Move down', remove: 'Remove from gallery', retry: 'Retry',
     save: 'Save draft', publish: 'Publish', unpublish: 'Unpublish', view: 'Visit public gallery',
@@ -233,7 +243,8 @@ export function CmsGalleries() {
         };
         mark('working');
         try {
-          const { gallery } = await mutate(endpoint(saved.slug) + '&rev=' + saved.rev, { method: 'POST', body: upload.file });
+          const isVideo = upload.file.type === 'video/mp4' || /\.mp4$/i.test(upload.file.name);
+          const { gallery } = await mutate(endpoint(saved.slug) + '&rev=' + saved.rev + (isVideo ? '&kind=video' : ''), { method: 'POST', body: upload.file });
           if (!gallery) throw new Error('failed');
           saved = gallery;
           load(gallery);
@@ -320,6 +331,7 @@ export function CmsGalleries() {
             {record && (
               <div className="space-y-2">
                 <p>{copy.add}</p>
+                <p>{copy.addVideo}</p>
                 <div
                   onClick={() => { if (canUpload()) fileInput.current?.click(); }}
                   onDragOver={event => {
@@ -338,7 +350,7 @@ export function CmsGalleries() {
                       The input stops its own click so the picker does not re-trigger the zone handler. */}
                   <button type="button" className={buttonAdd} disabled={uploadDisabled}>{copy.upload}</button>
                   <span>{copy.drop}</span>
-                  <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png" className="sr-only" disabled={uploadDisabled}
+                  <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png,video/mp4,.mp4" className="sr-only" disabled={uploadDisabled}
                     onClick={event => event.stopPropagation()}
                     onChange={event => {
                       // Snapshot before clearing: input.value = '' empties the live FileList.
@@ -383,6 +395,19 @@ export function CmsGalleries() {
                   <button type="button" className={buttonSecondary} disabled={index === draft.photos.length - 1} onClick={() => move(index, 1)}>{copy.down}</button>
                   <button type="button" className={buttonSecondary} onClick={() => remove(photo.id)}>{copy.remove}</button>
                 </div>
+              </fieldset>
+            ))}
+            {draft.videos?.map((clip, index) => (
+              <fieldset key={clip.id} className="min-w-0 space-y-3 rounded-lg border border-subtle p-3">
+                <legend className="px-1 font-bold">{copy.video} {index + 1}</legend>
+                <video className="max-h-48 w-full max-w-sm rounded bg-black" controls playsInline preload="none"
+                  aria-label={clip.caption[lang] || `${copy.video} ${index + 1}`}
+                  src={withBase('/api/cms/gallery-video') + '?slug=' + encodeURIComponent(slug) + '&id=' + clip.id} />
+                <BilingualInputs label={copy.caption} value={clip.caption} max={400} onChange={caption => {
+                  setDraft({ ...draft, videos: draft.videos?.map(item => item.id === clip.id ? { ...item, caption } : item) });
+                }} />
+                <button type="button" className={buttonSecondary}
+                  onClick={() => setDraft({ ...draft, videos: draft.videos?.filter(item => item.id !== clip.id) })}>{copy.remove}</button>
               </fieldset>
             ))}
             {record && !publishable && <p className="text-sm text-slate">{copy['publish-invalid']}</p>}

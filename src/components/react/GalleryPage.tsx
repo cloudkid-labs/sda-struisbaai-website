@@ -3,7 +3,7 @@ import { GalleryAlbumGrid, GalleryGrid } from '@cloudkid-labs/sda-church-site-co
 import { LanguageProvider, useLanguage } from '../../context/LanguageContext';
 import { galleryCopy } from '../../data/galleryCopy';
 import { readJsonScript } from '../../lib/cms/payload';
-import { galleryPhotoUrl, GALLERY_PAYLOAD_ID, type GalleryPayload } from '../../lib/gallery';
+import { galleryPhotoUrl, galleryVideoUrl, GALLERY_PAYLOAD_ID, type GalleryPayload } from '../../lib/gallery';
 import { withBase } from '../../lib/base';
 import { SubPageHeader } from './SubPageHeader';
 import { SubPageFooter } from './SubPageFooter';
@@ -42,6 +42,26 @@ function GalleryContent({ payload }: { payload: GalleryPayload }) {
             }))} />
           )}
         </div>
+        {'gallery' in payload && !!payload.gallery.videos?.length && (
+          <section className="mt-10" aria-labelledby="gallery-videos-heading">
+            <h2 id="gallery-videos-heading" className="mb-4 font-serif text-3xl text-navy">{copy.videos}</h2>
+            <ul className="grid list-none gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {payload.gallery.videos.map((clip, index) => (
+                <li key={clip.id}>
+                  <figure className="overflow-hidden rounded-lg border border-subtle bg-cream-card">
+                    <video className="aspect-video w-full bg-black object-contain" controls playsInline preload="none"
+                      aria-label={clip.caption[lang] || `${copy.video} ${index + 1}`}
+                      poster={image(payload.slug, payload.gallery.cover, 'thumb')}>
+                      <source src={withBase(galleryVideoUrl(payload.slug, clip.id))} type="video/mp4" />
+                      <a href={withBase(galleryVideoUrl(payload.slug, clip.id))}>{copy.video} {index + 1}</a>
+                    </video>
+                    {clip.caption[lang] && <figcaption className="p-3">{clip.caption[lang]}</figcaption>}
+                  </figure>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </main>
       <SubPageFooter backHome={copy.home} />
     </div>

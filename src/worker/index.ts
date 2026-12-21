@@ -19,7 +19,7 @@ import { requestFacts, requestLogEntry } from './requestLog';
 import { isLegacyBoardPath, isMembersPath, legacyBoardRedirect, membersGate, noAccess } from './members';
 import { handleCms, type CmsEnv } from './cms';
 import { serveMedia } from './cmsMedia';
-import { serveGalleryPhoto } from './gallery';
+import { serveGalleryPhoto, serveGalleryVideo } from './gallery';
 import { serveGalleryPage } from './galleryPublic';
 import { serveCmsPage, serveHome, serveSitemap } from './cmsPublic';
 import { renderAboutSection, renderEventsSection, renderGallerySection, renderPageRoot, renderWeekSection } from './cmsRender';
@@ -212,7 +212,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   if (pathname.startsWith('/media/gallery/')) {
-    return serveGalleryPhoto(request, env, ctx);
+    return pathname.endsWith('/clip.mp4') ? serveGalleryVideo(request, env) : serveGalleryPhoto(request, env, ctx);
   }
 
   if (pathname === '/gallery' || pathname.startsWith('/gallery/')) {
