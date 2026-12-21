@@ -10,9 +10,7 @@ export type DraftPhoto = {
   caption: GalleryText;
 };
 
-export const MAX_GALLERY_VIDEO_MB = 25;
-export const MAX_GALLERY_VIDEO_SECONDS = 60;
-export const MAX_GALLERY_VIDEOS = 12;
+export { MAX_GALLERY_VIDEO_MB, MAX_GALLERY_VIDEO_SECONDS, MAX_GALLERY_VIDEOS } from '@cloudkid-labs/sda-church-site-core/gallery-video';
 
 export type DraftVideo = { id: string; caption: GalleryText };
 

@@ -2,17 +2,19 @@ import { galleryText } from '@cloudkid-labs/sda-church-site-core/gallery-editor'
 import { imageSize, sniffImage, stripImageMetadata } from '../lib/cms/imageMeta';
 import { audit } from './cmsStore';
 import { MAX_UPLOAD_BYTES } from './cmsMedia';
-import { galleryVideoResponse, galleryVideoPrefix, optimizeGalleryVideo, type GalleryMediaBinding } from './galleryVideo';
+import { galleryVideoResponse, optimizeGalleryVideo, readGalleryVideoUpload, type GalleryMediaBinding } from '@cloudkid-labs/sda-church-site-core/gallery-video';
 import { isValidSlug, isIsoDate } from '../lib/cms/validate';
 import {
   emptyGalleryText, galleryPhotoUrl, galleryPublishable,
-  MAX_GALLERY_VIDEO_MB, MAX_GALLERY_VIDEOS,
+  MAX_GALLERY_VIDEOS,
   type DraftVideo, type DraftPhoto, type GalleryDraft, type GalleryRecord, type GallerySummary,
 } from '../lib/gallery';
 
 export type GalleryEnv = { CMS?: R2Bucket; IMAGES?: ImagesBinding; MEDIA?: GalleryMediaBinding };
 
 const RECORD_PREFIX = 'galleries/records/';
+const galleryVideoPrefix = ({ slug, generation }: { slug: string; generation?: number }) =>
+  `galleries/videos/${slug}/${generation ?? 'legacy'}/`;
 const SIZES = { thumb: 640, full: 1600 } as const;
 const NO_STORE = { 'Cache-Control': 'no-store' };
 type Slot = keyof typeof SIZES;
@@ -131,7 +133,8 @@ function parseDraft(body: Record<string, unknown>, current: GalleryDraft | undef
   return { title, date, cover, photos: ordered, videos: clips };
 }
 
-async function boundedBytes(request: Request, limit = MAX_UPLOAD_BYTES) {
+async function boundedBytes(request: Request) {
+  const limit = MAX_UPLOAD_BYTES;
   if (!request.body || Number(request.headers.get('content-length')) > limit) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -247,7 +250,7 @@ async function uploadVideo(request: Request, env: GalleryEnv, bucket: R2Bucket, 
   if ((current.draft.videos?.length ?? 0) >= MAX_GALLERY_VIDEOS) {
     return json({ ok: false, outcome: 'video-limit' }, 400);
   }
-  const bytes = await boundedBytes(request, MAX_GALLERY_VIDEO_MB * 1024 * 1024);
+  const bytes = await readGalleryVideoUpload(request);
   if (!bytes) return json({ ok: false, outcome: 'video-size' }, 413);
 
   const id = crypto.randomUUID().replaceAll('-', '');

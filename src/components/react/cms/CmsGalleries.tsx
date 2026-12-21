@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { GalleryFeedback } from '@cloudkid-labs/sda-church-site-core/gallery';
+import { GalleryEditorMediaLayout, GalleryFeedback } from '@cloudkid-labs/sda-church-site-core/gallery';
 import '@cloudkid-labs/sda-church-site-core/gallery.css';
 import { useLanguage } from '../../../context/LanguageContext';
 import { withBase } from '../../../lib/base';
@@ -324,115 +324,125 @@ export function CmsGalleries() {
               {!record && <small>{copy.slugHelp}</small>}
             </label>
             <BilingualInputs label={copy.title} value={draft.title} max={120} onChange={title => setDraft({ ...draft, title })} />
-            <label className="grid gap-1">{copy.date}
-              <input className={inputClass} type="date" value={draft.date}
-                onChange={event => setDraft({ ...draft, date: event.target.value })} />
-            </label>
-            {record && !publishable && <p className="text-sm text-slate">{copy['publish-invalid']}</p>}
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); }, 'save')}>{pendingAction === 'save' ? copy.saving : copy.save}</button>
-              {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{pendingAction === 'publish' ? copy.publishing : copy.publish}</button>}
-              {record?.published && (
-                <>
-                  <button type="button" className={buttonSecondary} onClick={() => publication('unpublish')}>{copy.unpublish}</button>
-                  <a className="font-bold underline" href={withBase('/gallery/' + slug + '/')}>{copy.view}</a>
-                </>
-              )}
-              {record && (confirming ? (
-                <span className="flex flex-wrap items-end gap-2">
-                  <label className="grid gap-1">{copy.deleteConfirm}
-                    <input className={inputClass} value={typed} autoComplete="off"
-                      onChange={event => setTyped(event.target.value)} />
-                  </label>
-                  <button type="button" className={buttonDanger} disabled={typed !== slug} onClick={() => void removeGallery()}>{copy.delete}</button>
-                  <button type="button" className={buttonSecondary} onClick={() => { setConfirming(false); setTyped(''); }}>{copy.cancel}</button>
-                </span>
-              ) : (
-                <button type="button" className={buttonDanger} onClick={() => { setTyped(''); setConfirming(true); }}>{copy.delete}</button>
-              ))}
-            </div>
-            {record && (
-              <div className="space-y-2">
-                <p>{copy.add}</p>
-                <p>{copy.addVideo}</p>
-                <div
-                  onClick={() => { if (canUpload()) fileInput.current?.click(); }}
-                  onDragOver={event => {
-                    event.preventDefault();
-                    if (canUpload()) setDragging(true);
-                  }}
-                  onDragLeave={() => setDragging(false)}
-                  onDrop={event => {
-                    event.preventDefault();
-                    setDragging(false);
-                    addFiles(event.dataTransfer.files);
-                  }}
-                  className={`grid justify-items-center gap-2 rounded-xl border-2 border-dashed p-6 text-center text-[13.5px] transition-colors ${uploadDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} ${dragging && !uploadDisabled ? 'border-orange bg-orange/10' : 'border-strong'}`}
-                >
-                  {/* One click handler on the zone; the button's click bubbles to it, so Tab + Enter also opens the picker.
-                      The input stops its own click so the picker does not re-trigger the zone handler. */}
-                  <button type="button" className={buttonAdd} disabled={uploadDisabled}>{copy.upload}</button>
-                  <span>{copy.drop}</span>
-                  <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png,video/mp4,.mp4" className="sr-only" disabled={uploadDisabled}
-                    onClick={event => event.stopPropagation()}
-                    onChange={event => {
-                      // Snapshot before clearing: input.value = '' empties the live FileList.
-                      const files = Array.from(event.target.files ?? []);
-                      event.target.value = '';
-                      addFiles(files);
-                    }} />
-                </div>
-              </div>
-            )}
-            {!!uploads.length && (
-              <ul className="space-y-1" aria-live="polite">
-                {uploads.map((upload, index) => (
-                  <li key={index}>
-                    {upload.file.name} · {translate(upload.error ?? upload.status)}{' '}
-                    {(upload.status === 'failed' || upload.status === 'pending') && (
-                      <button type="button" className="font-bold underline" disabled={uploadDisabled} onClick={() => {
-                        void uploadFiles(uploads.map((item, i) => i === index ? { ...item, status: 'pending' } : item), index);
-                      }}>{copy.retry}</button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {draft.photos.map((photo, index) => (
-              <fieldset key={photo.id} className="min-w-0 space-y-3 rounded-lg border border-subtle p-3">
-                <legend className="px-1 font-bold">{copy.photo} {index + 1}</legend>
-                <img className="h-28 w-auto rounded" src={withBase('/api/cms/gallery-photo') +
-                  '?slug=' + encodeURIComponent(slug) + '&id=' + photo.id} alt={photo.alt[lang]} loading="lazy" />
-                <BilingualInputs label={copy.alt} value={photo.alt} max={240} onChange={alt => {
-                  setDraft({ ...draft, photos: draft.photos.map(item => item.id === photo.id ? { ...item, alt } : item) });
-                }} />
-                <BilingualInputs label={copy.caption} value={photo.caption} max={400} onChange={caption => {
-                  setDraft({ ...draft, photos: draft.photos.map(item => item.id === photo.id ? { ...item, caption } : item) });
-                }} />
-                <label className="flex items-center gap-2">
-                  <input type="radio" name="gallery-cover" checked={draft.cover === photo.id}
-                    onChange={() => setDraft({ ...draft, cover: photo.id })} />{copy.cover}
+            <GalleryEditorMediaLayout
+              className="space-y-4"
+              date={
+                <label className="grid gap-1">{copy.date}
+                  <input className={inputClass} type="date" value={draft.date}
+                    onChange={event => setDraft({ ...draft, date: event.target.value })} />
                 </label>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className={buttonSecondary} disabled={!index} onClick={() => move(index, -1)}>{copy.up}</button>
-                  <button type="button" className={buttonSecondary} disabled={index === draft.photos.length - 1} onClick={() => move(index, 1)}>{copy.down}</button>
-                  <button type="button" className={buttonSecondary} onClick={() => remove(photo.id)}>{copy.remove}</button>
-                </div>
-              </fieldset>
-            ))}
-            {draft.videos?.map((clip, index) => (
-              <fieldset key={clip.id} className="min-w-0 space-y-3 rounded-lg border border-subtle p-3">
-                <legend className="px-1 font-bold">{copy.video} {index + 1}</legend>
-                <video className="max-h-48 w-full max-w-sm rounded bg-black" controls playsInline preload="none"
-                  aria-label={clip.caption[lang] || `${copy.video} ${index + 1}`}
-                  src={withBase('/api/cms/gallery-video') + '?slug=' + encodeURIComponent(slug) + '&id=' + clip.id} />
-                <BilingualInputs label={copy.caption} value={clip.caption} max={400} onChange={caption => {
-                  setDraft({ ...draft, videos: draft.videos?.map(item => item.id === clip.id ? { ...item, caption } : item) });
-                }} />
-                <button type="button" className={buttonSecondary}
-                  onClick={() => setDraft({ ...draft, videos: draft.videos?.filter(item => item.id !== clip.id) })}>{copy.remove}</button>
-              </fieldset>
-            ))}
+              }
+              actions={
+                <>
+                  {record && !publishable && <p className="text-sm text-slate">{copy['publish-invalid']}</p>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); }, 'save')}>{pendingAction === 'save' ? copy.saving : copy.save}</button>
+                    {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{pendingAction === 'publish' ? copy.publishing : copy.publish}</button>}
+                    {record?.published && (
+                      <>
+                        <button type="button" className={buttonSecondary} onClick={() => publication('unpublish')}>{copy.unpublish}</button>
+                        <a className="font-bold underline" href={withBase('/gallery/' + slug + '/')}>{copy.view}</a>
+                      </>
+                    )}
+                    {record && (confirming ? (
+                      <span className="flex flex-wrap items-end gap-2">
+                        <label className="grid gap-1">{copy.deleteConfirm}
+                          <input className={inputClass} value={typed} autoComplete="off"
+                            onChange={event => setTyped(event.target.value)} />
+                        </label>
+                        <button type="button" className={buttonDanger} disabled={typed !== slug} onClick={() => void removeGallery()}>{copy.delete}</button>
+                        <button type="button" className={buttonSecondary} onClick={() => { setConfirming(false); setTyped(''); }}>{copy.cancel}</button>
+                      </span>
+                    ) : (
+                      <button type="button" className={buttonDanger} onClick={() => { setTyped(''); setConfirming(true); }}>{copy.delete}</button>
+                    ))}
+                  </div>
+                </>
+              }
+              upload={record && (
+                  <div className="space-y-2">
+                    <p>{copy.add}</p>
+                    <p>{copy.addVideo}</p>
+                    <div
+                      onClick={() => { if (canUpload()) fileInput.current?.click(); }}
+                      onDragOver={event => {
+                        event.preventDefault();
+                        if (canUpload()) setDragging(true);
+                      }}
+                      onDragLeave={() => setDragging(false)}
+                      onDrop={event => {
+                        event.preventDefault();
+                        setDragging(false);
+                        addFiles(event.dataTransfer.files);
+                      }}
+                      className={`grid justify-items-center gap-2 rounded-xl border-2 border-dashed p-6 text-center text-[13.5px] transition-colors ${uploadDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} ${dragging && !uploadDisabled ? 'border-orange bg-orange/10' : 'border-strong'}`}
+                    >
+                      {/* One click handler on the zone; the button's click bubbles to it, so Tab + Enter also opens the picker.
+                          The input stops its own click so the picker does not re-trigger the zone handler. */}
+                      <button type="button" className={buttonAdd} disabled={uploadDisabled}>{copy.upload}</button>
+                      <span>{copy.drop}</span>
+                      <input ref={fileInput} type="file" multiple accept="image/jpeg,image/png,video/mp4,.mp4" className="sr-only" disabled={uploadDisabled}
+                        onClick={event => event.stopPropagation()}
+                        onChange={event => {
+                          // Snapshot before clearing: input.value = '' empties the live FileList.
+                          const files = Array.from(event.target.files ?? []);
+                          event.target.value = '';
+                          addFiles(files);
+                        }} />
+                    </div>
+                  </div>
+                )}
+            >
+              {!!uploads.length && (
+                <ul className="space-y-1" aria-live="polite">
+                  {uploads.map((upload, index) => (
+                    <li key={index}>
+                      {upload.file.name} · {translate(upload.error ?? upload.status)}{' '}
+                      {(upload.status === 'failed' || upload.status === 'pending') && (
+                        <button type="button" className="font-bold underline" disabled={uploadDisabled} onClick={() => {
+                          void uploadFiles(uploads.map((item, i) => i === index ? { ...item, status: 'pending' } : item), index);
+                        }}>{copy.retry}</button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {draft.photos.map((photo, index) => (
+                <fieldset key={photo.id} className="min-w-0 space-y-3 rounded-lg border border-subtle p-3">
+                  <legend className="px-1 font-bold">{copy.photo} {index + 1}</legend>
+                  <img className="h-28 w-auto rounded" src={withBase('/api/cms/gallery-photo') +
+                    '?slug=' + encodeURIComponent(slug) + '&id=' + photo.id} alt={photo.alt[lang]} loading="lazy" />
+                  <BilingualInputs label={copy.alt} value={photo.alt} max={240} onChange={alt => {
+                    setDraft({ ...draft, photos: draft.photos.map(item => item.id === photo.id ? { ...item, alt } : item) });
+                  }} />
+                  <BilingualInputs label={copy.caption} value={photo.caption} max={400} onChange={caption => {
+                    setDraft({ ...draft, photos: draft.photos.map(item => item.id === photo.id ? { ...item, caption } : item) });
+                  }} />
+                  <label className="flex items-center gap-2">
+                    <input type="radio" name="gallery-cover" checked={draft.cover === photo.id}
+                      onChange={() => setDraft({ ...draft, cover: photo.id })} />{copy.cover}
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className={buttonSecondary} disabled={!index} onClick={() => move(index, -1)}>{copy.up}</button>
+                    <button type="button" className={buttonSecondary} disabled={index === draft.photos.length - 1} onClick={() => move(index, 1)}>{copy.down}</button>
+                    <button type="button" className={buttonSecondary} onClick={() => remove(photo.id)}>{copy.remove}</button>
+                  </div>
+                </fieldset>
+              ))}
+              {draft.videos?.map((clip, index) => (
+                <fieldset key={clip.id} className="min-w-0 space-y-3 rounded-lg border border-subtle p-3">
+                  <legend className="px-1 font-bold">{copy.video} {index + 1}</legend>
+                  <video className="max-h-48 w-full max-w-sm rounded bg-black" controls playsInline preload="none"
+                    aria-label={clip.caption[lang] || `${copy.video} ${index + 1}`}
+                    src={withBase('/api/cms/gallery-video') + '?slug=' + encodeURIComponent(slug) + '&id=' + clip.id} />
+                  <BilingualInputs label={copy.caption} value={clip.caption} max={400} onChange={caption => {
+                    setDraft({ ...draft, videos: draft.videos?.map(item => item.id === clip.id ? { ...item, caption } : item) });
+                  }} />
+                  <button type="button" className={buttonSecondary}
+                    onClick={() => setDraft({ ...draft, videos: draft.videos?.filter(item => item.id !== clip.id) })}>{copy.remove}</button>
+                </fieldset>
+              ))}
+            </GalleryEditorMediaLayout>
           </div>
         )}
       </fieldset>
