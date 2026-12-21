@@ -222,7 +222,7 @@ describe('the homepage', () => {
     assert.doesNotMatch(await sitemap(), /gallery\/jeugsabbat\//);
   });
 
-  test('the homepage carousel carries the newest 8 published galleries', async () => {
+  test('the homepage grid can reveal every published gallery, newest first', async () => {
     const CMS = r2Mock();
     for (let day = 1; day <= 10; day++) {
       const slug = `galery-${day}`;
@@ -232,9 +232,16 @@ describe('the homepage', () => {
       });
     }
     const res = await serveHome(new Request('https://x/'), { ASSETS: assets, CMS }, RENDER, new Date('2026-11-29T08:00:00Z'));
-    const payload = payloadIn(await res.text());
+    const html = await res.text();
+    const payload = payloadIn(html);
     assert.deepEqual(payload.galleries.map((g) => g.slug),
-      Array.from({ length: 8 }, (_, i) => `galery-${10 - i}`), 'newest 8, oldest two left to /gallery/');
+      Array.from({ length: 10 }, (_, i) => `galery-${10 - i}`));
+    const grid = section(html, 'galery');
+    assert.match(grid, /sda-gallery-album-grid/);
+    assert.deepEqual(Array.from(grid.matchAll(/href="\/gallery\/(galery-\d+)\/"/g), match => match[1]),
+      ['galery-10', 'galery-9', 'galery-8'], 'only the first row is rendered before hydration');
+    assert.match(grid, /href="\/gallery\/"/, 'the archive link works without JavaScript');
+    assert.doesNotMatch(grid, /<button/, 'no inactive Load More button before hydration');
   });
 
   test('markers missing → the build is served, never a half-rewritten page', () => {
