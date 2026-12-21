@@ -49,6 +49,8 @@ function GalleryContent({ payload }: { payload: GalleryPayload }) {
             labels={copy}
             videos={payload.gallery.videos.map((clip, index) => ({
               src: withBase(galleryVideoUrl(payload.slug, clip.id)),
+              parts: Array.from({ length: (clip.parts ?? 1) - 1 }, (_, part) =>
+                withBase(galleryVideoUrl(payload.slug, clip.id, part + 2))),
               poster: image(payload.slug, payload.gallery.cover, 'thumb'),
               caption: clip.caption[lang],
               label: `${copy.video} ${index + 1}`,

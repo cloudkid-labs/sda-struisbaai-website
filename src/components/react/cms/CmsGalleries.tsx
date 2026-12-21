@@ -16,7 +16,7 @@ const labels = {
     title: 'Titel', date: 'Datum', add: 'Voeg JPEG- of PNG-foto’s by (tot 5 MB elk)',
     upload: 'Laai foto’s en video’s op', drop: 'Sleep lêers hierheen of klik om te kies',
     addVideo: `MP4-video’s: hoogstens ${MAX_GALLERY_VIDEO_SECONDS} sekondes en ${MAX_GALLERY_VIDEO_MB} MB elk.`,
-    video: 'Video', 'video-unavailable': 'Die video kon nie verwerk word nie. Probeer weer.',
+    video: 'Video', part: 'Deel', 'video-unavailable': 'Die video kon nie verwerk word nie. Probeer weer.',
     'video-limit': `Hierdie galery kan hoogstens ${MAX_GALLERY_VIDEOS} video’s bevat.`,
     'video-type': 'Kies ’n geldige MP4-video.', 'video-duration': 'Verkort die video en probeer weer.',
     'video-size': 'Die video is te groot.',
@@ -46,7 +46,7 @@ const labels = {
     title: 'Title', date: 'Date', add: 'Add JPEG or PNG photos (up to 5 MB each)',
     upload: 'Upload photos and videos', drop: 'Drag files here or click to choose',
     addVideo: `MP4 clips: up to ${MAX_GALLERY_VIDEO_SECONDS} seconds and ${MAX_GALLERY_VIDEO_MB} MB each.`,
-    video: 'Video', 'video-unavailable': 'The video could not be processed. Try again.',
+    video: 'Video', part: 'Part', 'video-unavailable': 'The video could not be processed. Try again.',
     'video-limit': `A gallery can hold up to ${MAX_GALLERY_VIDEOS} videos.`,
     'video-type': 'Choose a valid MP4 video.', 'video-duration': 'Trim the video and try again.',
     'video-size': 'The video is too large.',
@@ -432,9 +432,11 @@ export function CmsGalleries() {
               {draft.videos?.map((clip, index) => (
                 <fieldset key={clip.id} className="min-w-0 space-y-3 rounded-lg border border-subtle p-3">
                   <legend className="px-1 font-bold">{copy.video} {index + 1}</legend>
-                  <video className="max-h-48 w-full max-w-sm rounded bg-black" controls playsInline preload="none"
-                    aria-label={clip.caption[lang] || `${copy.video} ${index + 1}`}
-                    src={withBase('/api/cms/gallery-video') + '?slug=' + encodeURIComponent(slug) + '&id=' + clip.id} />
+                  {Array.from({ length: clip.parts ?? 1 }, (_, i) => (
+                    <video key={i} className="max-h-48 w-full max-w-sm rounded bg-black" controls playsInline preload="none"
+                      aria-label={(clip.caption[lang] || `${copy.video} ${index + 1}`) + ((clip.parts ?? 1) > 1 ? ` · ${copy.part} ${i + 1}` : '')}
+                      src={withBase('/api/cms/gallery-video') + '?slug=' + encodeURIComponent(slug) + '&id=' + clip.id + (i ? '&part=' + (i + 1) : '')} />
+                  ))}
                   <BilingualInputs label={copy.caption} value={clip.caption} max={400} onChange={caption => {
                     setDraft({ ...draft, videos: draft.videos?.map(item => item.id === clip.id ? { ...item, caption } : item) });
                   }} />

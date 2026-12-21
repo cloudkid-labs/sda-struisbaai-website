@@ -660,7 +660,7 @@ test('video upload validates editor, origin, duration and streamed size; clips u
     return { transform(options) {
       assert.deepEqual(options, { width: 960, height: 540, fit: 'scale-down' });
       return { output(opts) {
-        assert.deepEqual(opts, { mode: 'video', duration: '60s' });
+        assert.deepEqual(opts, { mode: 'video', time: '0s', duration: '60s' });
         return { async response() {
           assert.deepEqual(Buffer.from(await new Response(bytes).arrayBuffer()), video);
           return new Response(optimized, { headers: { 'Content-Type': 'video/mp4' } });
@@ -673,7 +673,7 @@ test('video upload validates editor, origin, duration and streamed size; clips u
   assert.equal((await f.call('POST', endpoint, video, { auth: true, from: 'https://other.test' })).status, 403);
   assert.equal((await f.admin('POST', jpeg(1), endpoint)).status, 415);
   assert.equal((await f.admin('POST', video.subarray(0, 20), endpoint)).status, 415);
-  assert.equal((await f.admin('POST', sampleMp4(61), endpoint)).status, 400);
+  assert.equal((await f.admin('POST', sampleMp4(181), endpoint)).status, 400);
   const large = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(1024 * 1024)); } });
   assert.equal((await f.admin('POST', large, endpoint)).status, 413);
   assert.equal(calls, 0);
@@ -735,4 +735,63 @@ test('video upload validates editor, origin, duration and streamed size; clips u
   assert.equal((await ranged('bytes=0-')).status, 404);
   assert.equal((await f.admin('PATCH', { rev: unpublished.rev, action: 'delete' })).status, 200);
   assert.equal(f.bucket.keys().some(key => key.startsWith('galleries/videos/')), false);
+});
+
+test('three-minute clips store and serve three ordered parts, with complete rollback', async () => {
+  const f = await fixture();
+  const initial = await record(await f.admin('PUT', { rev: 0, draft: f.draft }));
+  const withPhoto = await record(await f.upload(initial.rev, jpeg(1)));
+  const endpoint = uploadApi(withPhoto.rev) + '&kind=video';
+  const offsets = [];
+  let failSecond = true;
+  f.env.MEDIA = { input() {
+    return { transform() { return { output({ time, duration }) {
+      assert.equal(duration, '60s');
+      offsets.push(time);
+      return { async response() {
+        if (time === '60s' && failSecond) return new Response(null, { status: 502 });
+        return new Response(sampleMp4(1), { headers: { 'Content-Type': 'video/mp4' } });
+      } };
+    } }; } };
+  } };
+
+  assert.equal((await f.admin('POST', sampleMp4(180), endpoint)).status, 502);
+  assert.deepEqual(offsets, ['0s', '60s']);
+  assert.equal(f.bucket.keys().some(key => key.startsWith('galleries/videos/')), false);
+  assert.equal((await record(await f.admin('GET'))).draft.videos, undefined);
+  failSecond = false;
+  offsets.length = 0;
+
+  const withClip = await record(await f.admin('POST', sampleMp4(180), endpoint));
+  assert.deepEqual(offsets, ['0s', '60s', '120s']);
+  const [{ id, parts }] = withClip.draft.videos;
+  assert.equal(parts, 3);
+  assert.equal(f.bucket.keys().filter(key => key.startsWith('galleries/videos/')).length, 3);
+  const part = i => '/media/gallery/' + slug + '/' + id + (i === 1 ? '/clip.mp4' : '/clip-' + i + '.mp4');
+  const draftPart = i => '/api/cms/gallery-video?slug=' + slug + '&id=' + id + '&part=' + i;
+  for (const i of [1, 2, 3]) {
+    assert.equal((await f.call('GET', part(i))).status, 404);
+    assert.equal((await f.call('GET', draftPart(i))).status, 401);
+    assert.equal((await f.admin('GET', undefined, draftPart(i))).status, 200);
+  }
+  assert.equal((await f.admin('GET', undefined, draftPart(4))).status, 404);
+  // The editor cannot change the authoritative number of stored parts.
+  const saved = await record(await f.admin('PUT', {
+    rev: withClip.rev, draft: { ...withClip.draft, videos: [{ id, parts: 99 }] },
+  }));
+  assert.equal(saved.draft.videos[0].parts, 3);
+
+  const published = await publishUpload(f, saved);
+  assert.equal(published.published.videos[0].parts, 3);
+  for (const i of [1, 2, 3]) {
+    const response = await f.call('GET', part(i));
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), sampleMp4(1));
+  }
+
+  const removed = await record(await f.admin('PUT', { rev: published.rev, draft: { ...published.draft, videos: [] } }));
+  assert.equal((await f.call('GET', part(3))).status, 200);
+  await record(await f.admin('PATCH', { rev: removed.rev, action: 'unpublish' }));
+  assert.equal((await f.call('GET', part(3))).status, 404);
+  assert.equal(f.bucket.keys().filter(key => key.startsWith('galleries/videos/')).length, 0);
 });

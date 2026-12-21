@@ -2,7 +2,7 @@ import { galleryText } from '@cloudkid-labs/sda-church-site-core/gallery-editor'
 import { imageSize, sniffImage, stripImageMetadata } from '../lib/cms/imageMeta';
 import { audit } from './cmsStore';
 import { MAX_UPLOAD_BYTES } from './cmsMedia';
-import { galleryVideoResponse, optimizeGalleryVideo, readGalleryVideoUpload, type GalleryMediaBinding } from '@cloudkid-labs/sda-church-site-core/gallery-video';
+import { galleryVideoResponse, storeOptimizedGalleryVideo, readGalleryVideoUpload, type GalleryMediaBinding } from '@cloudkid-labs/sda-church-site-core/gallery-video';
 import { isValidSlug, isIsoDate } from '../lib/cms/validate';
 import {
   emptyGalleryText, galleryPhotoUrl, galleryPublishable,
@@ -15,6 +15,10 @@ export type GalleryEnv = { CMS?: R2Bucket; IMAGES?: ImagesBinding; MEDIA?: Galle
 const RECORD_PREFIX = 'galleries/records/';
 const galleryVideoPrefix = ({ slug, generation }: { slug: string; generation?: number }) =>
   `galleries/videos/${slug}/${generation ?? 'legacy'}/`;
+const galleryVideoKey = (record: LiveRecord, id: string, part = 1) =>
+  galleryVideoPrefix(record) + id + (part === 1 ? '' : '-' + part) + '.mp4';
+const galleryVideoKeys = (record: LiveRecord, clip: DraftVideo) =>
+  Array.from({ length: clip.parts ?? 1 }, (_, index) => galleryVideoKey(record, clip.id, index + 1));
 const SIZES = { thumb: 640, full: 1600 } as const;
 const NO_STORE = { 'Cache-Control': 'no-store' };
 type Slot = keyof typeof SIZES;
@@ -254,27 +258,61 @@ async function uploadVideo(request: Request, env: GalleryEnv, bucket: R2Bucket, 
   if (!bytes) return json({ ok: false, outcome: 'video-size' }, 413);
 
   const id = crypto.randomUUID().replaceAll('-', '');
-  const key = galleryVideoPrefix(current) + id + '.mp4';
+  const attempted: string[] = [];
+  const cleanup = () => attempted.length
+    ? bucket.delete(attempted).catch(error => console.error('gallery: video cleanup failed', error))
+    : Promise.resolve();
+  let parts: number;
   try {
-    const result = await optimizeGalleryVideo(env.MEDIA, bytes);
-    if ('error' in result) return json({ ok: false, outcome: result.error }, result.status);
-    await bucket.put(key, result.bytes, { httpMetadata: { contentType: 'video/mp4' } });
+    const result = await storeOptimizedGalleryVideo(env.MEDIA, bytes, async (part, rendition) => {
+      const key = galleryVideoKey(current, id, part);
+      attempted.push(key);
+      await bucket.put(key, rendition, { httpMetadata: { contentType: 'video/mp4' } });
+    });
+    if ('error' in result) {
+      await cleanup();
+      return json({ ok: false, outcome: result.error }, result.status);
+    }
+    parts = result.parts;
   } catch (error) {
+    await cleanup();
     console.error('gallery: video transform or storage failed', error);
     return json({ ok: false, outcome: 'video-unavailable' }, 502);
   }
-  const latest = await readRecord(bucket, current.slug);
+
+  let latest: Awaited<ReturnType<typeof readRecord>>;
+  try {
+    latest = await readRecord(bucket, current.slug);
+  } catch (error) {
+    await cleanup();
+    console.error('gallery: could not reload upload record', error);
+    return json({ ok: false, outcome: 'storage-unavailable' }, 503);
+  }
   if (!isLive(latest) || latest.record.rev !== current.rev || latest.record.generation !== current.generation) {
-    await bucket.delete(key);
+    await cleanup();
     return conflict();
   }
   const draft = {
     ...current.draft,
-    videos: [...(current.draft.videos ?? []), { id, caption: emptyGalleryText() }],
+    videos: [...(current.draft.videos ?? []), { id, parts, caption: emptyGalleryText() }],
   };
   const next = { ...current, rev: current.rev + 1, draft };
-  if (await writeRecord(bucket, next, latest)) return galleryJson(next);
-  await bucket.delete(key);
+  try {
+    if (await writeRecord(bucket, next, latest)) return galleryJson(next);
+  } catch (error) {
+    // A timed-out conditional write may have committed. On an unreadable record,
+    // retain the attempted objects rather than deleting a possibly valid clip.
+    const observed = await readRecord(bucket, current.slug).catch(() => undefined);
+    if (observed !== undefined) {
+      if (isLive(observed) && observed.record.generation === current.generation &&
+          observed.record.draft.videos?.some(video => video.id === id)) return galleryJson(observed.record);
+      if (!isLive(observed) || observed.record.generation !== current.generation ||
+          !observed.record.published?.videos?.some(video => video.id === id)) await cleanup();
+    }
+    console.error('gallery: video record update failed', error);
+    return json({ ok: false, outcome: 'storage-unavailable' }, 503);
+  }
+  await cleanup();
   return conflict();
 }
 
@@ -352,10 +390,11 @@ export async function handleGalleries(
     // A removed draft clip remains playable until the published snapshot no longer references it.
     // After CAS, removed UUIDs cannot be reintroduced: edits can only select from the current draft.
     const referenced = new Set([...(next.draft.videos ?? []), ...(next.published?.videos ?? [])].map(clip => clip.id));
-    const retired = [...new Set([...(live.draft.videos ?? []), ...(live.published?.videos ?? [])].map(clip => clip.id))]
-      .filter(id => !referenced.has(id));
+    const retired = [...new Set([...(live.draft.videos ?? []), ...(live.published?.videos ?? [])]
+      .filter(clip => !referenced.has(clip.id))
+      .flatMap(clip => galleryVideoKeys(live, clip)))];
     if (retired.length) {
-      await bucket.delete(retired.map(id => galleryVideoPrefix(live) + id + '.mp4'))
+      await bucket.delete(retired)
         .catch(error => console.error('gallery: removed video cleanup failed', error));
     }
   }
@@ -408,24 +447,32 @@ export async function serveGalleryPhoto(request: Request, env: GalleryEnv, ctx: 
 }
 
 export async function serveGalleryVideo(request: Request, env: GalleryEnv) {
-  const match = /^\/media\/gallery\/([a-z0-9-]+)\/([a-f0-9]{32})\/clip\.mp4$/.exec(new URL(request.url).pathname);
+  const match = /^\/media\/gallery\/([a-z0-9-]+)\/([a-f0-9]{32})\/clip(?:-([23]))?\.mp4$/.exec(new URL(request.url).pathname);
   if (!match || !env.CMS) return new Response(null, { status: 404, headers: NO_STORE });
-  const [, slug, id] = match;
+  const [, slug, id, partText] = match;
+  const part = Number(partText ?? 1);
   const gallery = await readLiveRecord(env.CMS, slug);
-  if (!gallery?.published?.videos?.some(clip => clip.id === id)) {
+  const clip = gallery?.published?.videos?.find(item => item.id === id);
+  if (!gallery || !clip || part > (clip.parts ?? 1)) {
     return new Response(null, { status: 404, headers: NO_STORE });
   }
-  return galleryVideoResponse(request, env.CMS, galleryVideoPrefix(gallery) + id + '.mp4');
+  return galleryVideoResponse(request, env.CMS, galleryVideoKey(gallery, id, part));
 }
 
 export async function serveDraftGalleryVideo(request: Request, bucket: R2Bucket) {
   const params = new URL(request.url).searchParams;
-  const gallery = await readLiveRecord(bucket, params.get('slug'));
-  const id = params.get('id');
-  if (!id || !gallery?.draft.videos?.some(clip => clip.id === id)) {
+  const partText = params.get('part') ?? '1';
+  if (!/^[123]$/.test(partText) || params.getAll('part').length > 1) {
     return new Response(null, { status: 404, headers: NO_STORE });
   }
-  return galleryVideoResponse(request, bucket, galleryVideoPrefix(gallery) + id + '.mp4');
+  const part = Number(partText);
+  const gallery = await readLiveRecord(bucket, params.get('slug'));
+  const id = params.get('id');
+  const clip = gallery?.draft.videos?.find(item => item.id === id);
+  if (!gallery || !clip || part > (clip.parts ?? 1)) {
+    return new Response(null, { status: 404, headers: NO_STORE });
+  }
+  return galleryVideoResponse(request, bucket, galleryVideoKey(gallery, clip.id, part));
 }
 
 export async function serveDraftGalleryPhoto(request: Request, bucket: R2Bucket) {

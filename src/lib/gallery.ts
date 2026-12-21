@@ -12,7 +12,7 @@ export type DraftPhoto = {
 
 export { MAX_GALLERY_VIDEO_MB, MAX_GALLERY_VIDEO_SECONDS, MAX_GALLERY_VIDEOS } from '@cloudkid-labs/sda-church-site-core/gallery-video';
 
-export type DraftVideo = { id: string; caption: GalleryText };
+export type DraftVideo = { id: string; caption: GalleryText; parts?: number };
 
 export type GalleryDraft = {
   title: GalleryText;
@@ -38,8 +38,8 @@ export type GalleryPayload =
 export const galleryPhotoUrl = (slug: string, id: string, size: 'thumb' | 'full') =>
   '/media/gallery/' + slug + '/' + id + '/' + size + '.webp';
 
-export const galleryVideoUrl = (slug: string, id: string) =>
-  '/media/gallery/' + slug + '/' + id + '/clip.mp4';
+export const galleryVideoUrl = (slug: string, id: string, part = 1) =>
+  '/media/gallery/' + slug + '/' + id + '/clip' + (part === 1 ? '' : '-' + part) + '.mp4';
 
 export const emptyGalleryText = (): GalleryText => ({ af: '', en: '' });
 export const GALLERY_PAYLOAD_ID = 'gallery-payload';

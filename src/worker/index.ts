@@ -212,7 +212,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   if (pathname.startsWith('/media/gallery/')) {
-    return pathname.endsWith('/clip.mp4') ? serveGalleryVideo(request, env) : serveGalleryPhoto(request, env, ctx);
+    return /\/clip(?:-[23])?\.mp4$/.test(pathname) ? serveGalleryVideo(request, env) : serveGalleryPhoto(request, env, ctx);
   }
 
   if (pathname === '/gallery' || pathname.startsWith('/gallery/')) {
