@@ -1,3 +1,4 @@
+import { moveItem } from '@cloudkid-labs/sda-church-site-core/cms-reorder';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cmsCopy, fill } from '../../../data/cmsCopy';
@@ -594,10 +595,10 @@ export function CmsPages({ initialSlug }: { initialSlug?: string | null }) {
                       <span className="block text-[10.5px] font-bold uppercase tracking-[.1em] text-slate-muted min-[480px]:hidden">{t.blocks[block.type]}</span>
                       <span className="block truncate">{summaryOf(block) || <span className="text-slate-muted">{t.pgEmptyBlock}</span>}</span>
                     </button>
-                    <IconButton label={t.pgBlockUp} disabled={i === 0} onClick={() => edit((c) => { const b = c.blocks.slice(); [b[i - 1], b[i]] = [b[i], b[i - 1]]; return { ...c, blocks: b }; })}>
+                    <IconButton label={t.pgBlockUp} disabled={i === 0} onClick={() => edit((c) => ({ ...c, blocks: moveItem(c.blocks, i, -1) }))}>
                       <ArrowUp />
                     </IconButton>
-                    <IconButton label={t.pgBlockDown} disabled={i === content.blocks.length - 1} onClick={() => edit((c) => { const b = c.blocks.slice(); [b[i + 1], b[i]] = [b[i], b[i + 1]]; return { ...c, blocks: b }; })}>
+                    <IconButton label={t.pgBlockDown} disabled={i === content.blocks.length - 1} onClick={() => edit((c) => ({ ...c, blocks: moveItem(c.blocks, i, 1) }))}>
                       <ArrowDown />
                     </IconButton>
                     <IconButton label={t.pgBlockRemove} onClick={() => edit((c) => ({ ...c, blocks: c.blocks.filter((_, j) => j !== i) }))}>

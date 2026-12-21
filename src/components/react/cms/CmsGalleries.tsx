@@ -1,3 +1,4 @@
+import { moveItem } from '@cloudkid-labs/sda-church-site-core/cms-reorder';
 import { useEffect, useRef, useState } from 'react';
 import { GalleryEditorMediaLayout, GalleryFeedback } from '@cloudkid-labs/sda-church-site-core/gallery';
 import '@cloudkid-labs/sda-church-site-core/gallery.css';
@@ -262,11 +263,9 @@ export function CmsGalleries() {
     if (batch.length) void uploadFiles(batch, 0);
   }
 
-  function move(index: number, direction: number) {
-    const photos = [...draft.photos];
-    const other = index + direction;
-    [photos[index], photos[other]] = [photos[other], photos[index]];
-    setDraft({ ...draft, photos });
+  function move(index: number, direction: -1 | 1) {
+    const photos = moveItem(draft.photos, index, direction);
+    if (photos !== draft.photos) setDraft({ ...draft, photos });
   }
 
   function remove(id: string) {

@@ -1,3 +1,4 @@
+import { moveItem } from '@cloudkid-labs/sda-church-site-core/cms-reorder';
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from 'react';
 import { useLanguage } from '../../../context/LanguageContext';
 import { cmsCopy, fill } from '../../../data/cmsCopy';
@@ -124,11 +125,7 @@ export function CmsHeads() {
   function move(dir: -1 | 1) {
     const j = sel + dir;
     if (j < 0 || j >= items.length) return;
-    setItems((list) => {
-      const a = list.slice();
-      [a[sel], a[j]] = [a[j], a[sel]];
-      return a;
-    });
+    setItems((list) => moveItem(list, sel, dir));
     setSel(j);
     setDirty(true);
     setNote(t.unsaved);
