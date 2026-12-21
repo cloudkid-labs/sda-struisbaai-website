@@ -82,3 +82,28 @@ jobs:
           --expect-version "$(node -p 'require("./package.json").version')"
           --wait-version 180
           --expect-transform
+
+      - name: Checkout pinned Template release checks
+        uses: actions/checkout@v7
+        with:
+          repository: cloudkid-labs/sda-church-site-template
+          ref: 35fa25387d38712456179b66e7739e32a2f22224
+          path: .release-template
+          persist-credentials: false
+
+      - name: Smoke-test devtest with Template
+        timeout-minutes: 3
+        run: |
+          set -eu
+          helper="$RUNNER_TEMP/sda-release-helper"
+          mkdir -p "$helper/scripts"
+          cp -r .release-template/scripts/release .release-template/scripts/release.mjs "$helper/scripts/"
+          npm install --prefix "$helper" --ignore-scripts --package-lock=false --no-audit --fund=false parse5@7.3.0
+          version="$(node -p 'require("./package.json").version')"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const config = JSON.parse(fs.readFileSync(".github/template-release-shadow.json","utf8"));
+            config.smoke.find(probe => probe.path === "/api/health").version = process.argv[1];
+            fs.writeFileSync(process.argv[2], JSON.stringify(config));
+          ' "$version" "$RUNNER_TEMP/sda-devtest-smoke.json"
+          node "$helper/scripts/release.mjs" smoke https://struisbaai-sda.cloudkid.link "$RUNNER_TEMP/sda-devtest-smoke.json"

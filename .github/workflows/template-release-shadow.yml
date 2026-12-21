@@ -1,0 +1,81 @@
+name: Template release shadow (devtest)
+
+on:
+  pull_request:
+    paths:
+      - '.github/template-release-shadow.json'
+      - '.github/workflows/template-release-shadow.yml'
+      - 'scripts/check-template-release-parity.mjs'
+  workflow_dispatch:
+    inputs:
+      live_devtest:
+        description: Also check the existing devtest host (read-only, no deploy)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/checkout@v7
+        with:
+          repository: cloudkid-labs/sda-church-site-template
+          ref: 35fa25387d38712456179b66e7739e32a2f22224
+          path: .release-template
+          persist-credentials: false
+      - name: Install site dependencies
+        run: npm ci --prefer-offline --no-audit --fund=false
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GH_PACKAGES_READ_TOKEN || github.token }}
+      - name: Prepare pinned Template helpers
+        run: |
+          helper="$RUNNER_TEMP/sda-release-helper"
+          mkdir -p "$helper/scripts"
+          cp -r .release-template/scripts/release .release-template/scripts/release.mjs "$helper/scripts/"
+          npm install --prefix "$helper" --ignore-scripts --package-lock=false --no-audit --fund=false parse5@7.3.0
+      - name: Build with devtest settings
+        run: npm run build
+        env:
+          PUBLIC_INDEXABLE: 'false'
+          PUBLIC_GALLERY_ENABLED: 'true'
+          PUBLIC_SITE_URL: 'https://struisbaai-sda.cloudkid.link'
+          PUBLIC_APP_COMMIT: ${{ github.sha }}
+          PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.PUBLIC_TURNSTILE_SITE_KEY }}
+      - name: Compare legacy and Template generated headers
+        run: node scripts/check-template-release-parity.mjs "$RUNNER_TEMP/sda-release-helper/scripts/release/checks.mjs"
+      - name: Compare local devtest smoke checks
+        run: |
+          set -eu
+          npx wrangler dev --local --port 8787 --var "APP_COMMIT:$GITHUB_SHA" > "$RUNNER_TEMP/sda-shadow-worker.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/sda-shadow-worker.log"' EXIT
+          online=false
+          for i in $(seq 1 45); do
+            if curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8787/; then online=true; break; fi
+            sleep 1
+          done
+          test "$online" = true
+          version="$(node -p 'require("./package.json").version')"
+          npm run smoke -- http://127.0.0.1:8787 --expect-noindex --expect-version "$version" --wait-version 15 --expect-canonical-host struisbaai-sda.cloudkid.link
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const config = JSON.parse(fs.readFileSync(".github/template-release-shadow.json","utf8"));
+            config.smoke.find(probe => probe.path === "/api/health").version = process.argv[1];
+            fs.writeFileSync(process.argv[2], JSON.stringify(config));
+          ' "$version" "$RUNNER_TEMP/local-smoke.json"
+          node "$RUNNER_TEMP/sda-release-helper/scripts/release.mjs" smoke http://127.0.0.1:8787 "$RUNNER_TEMP/local-smoke.json"
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+      - name: Read-only smoke of existing devtest
+        if: github.event_name == 'workflow_dispatch' && inputs.live_devtest
+        run: node "$RUNNER_TEMP/sda-release-helper/scripts/release.mjs" smoke https://struisbaai-sda.cloudkid.link .github/template-release-shadow.json
