@@ -328,6 +328,29 @@ export function CmsGalleries() {
               <input className={inputClass} type="date" value={draft.date}
                 onChange={event => setDraft({ ...draft, date: event.target.value })} />
             </label>
+            {record && !publishable && <p className="text-sm text-slate">{copy['publish-invalid']}</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); }, 'save')}>{pendingAction === 'save' ? copy.saving : copy.save}</button>
+              {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{pendingAction === 'publish' ? copy.publishing : copy.publish}</button>}
+              {record?.published && (
+                <>
+                  <button type="button" className={buttonSecondary} onClick={() => publication('unpublish')}>{copy.unpublish}</button>
+                  <a className="font-bold underline" href={withBase('/gallery/' + slug + '/')}>{copy.view}</a>
+                </>
+              )}
+              {record && (confirming ? (
+                <span className="flex flex-wrap items-end gap-2">
+                  <label className="grid gap-1">{copy.deleteConfirm}
+                    <input className={inputClass} value={typed} autoComplete="off"
+                      onChange={event => setTyped(event.target.value)} />
+                  </label>
+                  <button type="button" className={buttonDanger} disabled={typed !== slug} onClick={() => void removeGallery()}>{copy.delete}</button>
+                  <button type="button" className={buttonSecondary} onClick={() => { setConfirming(false); setTyped(''); }}>{copy.cancel}</button>
+                </span>
+              ) : (
+                <button type="button" className={buttonDanger} onClick={() => { setTyped(''); setConfirming(true); }}>{copy.delete}</button>
+              ))}
+            </div>
             {record && (
               <div className="space-y-2">
                 <p>{copy.add}</p>
@@ -410,29 +433,6 @@ export function CmsGalleries() {
                   onClick={() => setDraft({ ...draft, videos: draft.videos?.filter(item => item.id !== clip.id) })}>{copy.remove}</button>
               </fieldset>
             ))}
-            {record && !publishable && <p className="text-sm text-slate">{copy['publish-invalid']}</p>}
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className={buttonPrimary} onClick={() => run(async () => { await save(); setNotice('saved'); }, 'save')}>{pendingAction === 'save' ? copy.saving : copy.save}</button>
-              {record && <button type="button" className={buttonSecondary} disabled={!publishable} onClick={() => publication('publish')}>{pendingAction === 'publish' ? copy.publishing : copy.publish}</button>}
-              {record?.published && (
-                <>
-                  <button type="button" className={buttonSecondary} onClick={() => publication('unpublish')}>{copy.unpublish}</button>
-                  <a className="font-bold underline" href={withBase('/gallery/' + slug + '/')}>{copy.view}</a>
-                </>
-              )}
-              {record && (confirming ? (
-                <span className="flex flex-wrap items-end gap-2">
-                  <label className="grid gap-1">{copy.deleteConfirm}
-                    <input className={inputClass} value={typed} autoComplete="off"
-                      onChange={event => setTyped(event.target.value)} />
-                  </label>
-                  <button type="button" className={buttonDanger} disabled={typed !== slug} onClick={() => void removeGallery()}>{copy.delete}</button>
-                  <button type="button" className={buttonSecondary} onClick={() => { setConfirming(false); setTyped(''); }}>{copy.cancel}</button>
-                </span>
-              ) : (
-                <button type="button" className={buttonDanger} onClick={() => { setTyped(''); setConfirming(true); }}>{copy.delete}</button>
-              ))}
-            </div>
           </div>
         )}
       </fieldset>
