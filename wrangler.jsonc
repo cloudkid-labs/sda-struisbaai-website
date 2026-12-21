@@ -6,6 +6,7 @@
   "routes": [{ "pattern": "sdastruisbaai.co.za", "custom_domain": true }],
   "main": "src/worker/index.ts",
   "images": { "binding": "IMAGES" },
+  "media": { "binding": "MEDIA" },
   "r2_buckets": [
     { "binding": "CMS", "bucket_name": "struisbaai-cms" },
     { "binding": "SUBMISSIONS", "bucket_name": "sda-struisbaai" }
@@ -54,6 +55,7 @@
   "env": {
     "devtest": {
       "images": { "binding": "IMAGES" },
+      "media": { "binding": "MEDIA" },
       "r2_buckets": [{ "binding": "CMS", "bucket_name": "struisbaai-cms-devtest" }],
       "name": "struisbaai-sda-website-devtest",
       "routes": [{ "pattern": "struisbaai-sda.cloudkid.link", "custom_domain": true }],

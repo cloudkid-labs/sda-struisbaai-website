@@ -2,13 +2,15 @@ import { galleryText } from '@cloudkid-labs/sda-church-site-core/gallery-editor'
 import { imageSize, sniffImage, stripImageMetadata } from '../lib/cms/imageMeta';
 import { audit } from './cmsStore';
 import { MAX_UPLOAD_BYTES } from './cmsMedia';
+import { galleryVideoResponse, galleryVideoPrefix, optimizeGalleryVideo, type GalleryMediaBinding } from './galleryVideo';
 import { isValidSlug, isIsoDate } from '../lib/cms/validate';
 import {
   emptyGalleryText, galleryPhotoUrl, galleryPublishable,
-  type DraftPhoto, type GalleryDraft, type GalleryRecord, type GallerySummary,
+  MAX_GALLERY_VIDEO_MB, MAX_GALLERY_VIDEOS,
+  type DraftVideo, type DraftPhoto, type GalleryDraft, type GalleryRecord, type GallerySummary,
 } from '../lib/gallery';
 
-export type GalleryEnv = { CMS?: R2Bucket; IMAGES?: ImagesBinding };
+export type GalleryEnv = { CMS?: R2Bucket; IMAGES?: ImagesBinding; MEDIA?: GalleryMediaBinding };
 
 const RECORD_PREFIX = 'galleries/records/';
 const SIZES = { thumb: 640, full: 1600 } as const;
@@ -93,7 +95,7 @@ export async function publishedGallery(bucket: R2Bucket | undefined, slug: strin
 
 function parseDraft(body: Record<string, unknown>, current: GalleryDraft | undefined): GalleryDraft | null {
   const title = galleryText(body.title, 120);
-  const { date, cover, photos } = body;
+  const { date, cover, photos, videos } = body;
   if (!title || !title.af || !title.en || !isIsoDate(date) ||
       typeof cover !== 'string' || !Array.isArray(photos) || photos.length > 200) return null;
 
@@ -110,11 +112,27 @@ function parseDraft(body: Record<string, unknown>, current: GalleryDraft | undef
     ordered.push({ ...original, alt, caption });
   }
   if (cover !== '' && !ordered.some(photo => photo.id === cover)) return null;
-  return { title, date, cover, photos: ordered };
+  if (videos === undefined) {
+    // Older cached editors don't send videos. Preserve them instead of deleting them.
+    return { title, date, cover, photos: ordered, ...(current?.videos && { videos: current.videos }) };
+  }
+  if (!Array.isArray(videos) || videos.length > MAX_GALLERY_VIDEOS) return null;
+  const existing = new Map(current?.videos?.map(video => [video.id, video]));
+  const clips: DraftVideo[] = [];
+  for (const clip of videos) {
+    if (!clip || typeof clip !== 'object') return null;
+    const original = existing.get(clip.id);
+    if (!original) return null;
+    const caption = galleryText(clip.caption, 400, original.caption);
+    if (!caption) return null;
+    clips.push({ ...original, caption });
+    existing.delete(original.id);
+  }
+  return { title, date, cover, photos: ordered, videos: clips };
 }
 
-async function boundedBytes(request: Request) {
-  if (!request.body || Number(request.headers.get('content-length')) > MAX_UPLOAD_BYTES) return null;
+async function boundedBytes(request: Request, limit = MAX_UPLOAD_BYTES) {
+  if (!request.body || Number(request.headers.get('content-length')) > limit) return null;
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -122,7 +140,7 @@ async function boundedBytes(request: Request) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_UPLOAD_BYTES) {
+    if (size > limit) {
       await reader.cancel();
       return null;
     }
@@ -224,6 +242,39 @@ async function upload(request: Request, env: GalleryEnv, bucket: R2Bucket, curre
   return conflict();
 }
 
+async function uploadVideo(request: Request, env: GalleryEnv, bucket: R2Bucket, current: LiveRecord) {
+  if (!env.MEDIA) return json({ ok: false, outcome: 'video-unavailable' }, 503);
+  if ((current.draft.videos?.length ?? 0) >= MAX_GALLERY_VIDEOS) {
+    return json({ ok: false, outcome: 'video-limit' }, 400);
+  }
+  const bytes = await boundedBytes(request, MAX_GALLERY_VIDEO_MB * 1024 * 1024);
+  if (!bytes) return json({ ok: false, outcome: 'video-size' }, 413);
+
+  const id = crypto.randomUUID().replaceAll('-', '');
+  const key = galleryVideoPrefix(current) + id + '.mp4';
+  try {
+    const result = await optimizeGalleryVideo(env.MEDIA, bytes);
+    if ('error' in result) return json({ ok: false, outcome: result.error }, result.status);
+    await bucket.put(key, result.bytes, { httpMetadata: { contentType: 'video/mp4' } });
+  } catch (error) {
+    console.error('gallery: video transform or storage failed', error);
+    return json({ ok: false, outcome: 'video-unavailable' }, 502);
+  }
+  const latest = await readRecord(bucket, current.slug);
+  if (!isLive(latest) || latest.record.rev !== current.rev || latest.record.generation !== current.generation) {
+    await bucket.delete(key);
+    return conflict();
+  }
+  const draft = {
+    ...current.draft,
+    videos: [...(current.draft.videos ?? []), { id, caption: emptyGalleryText() }],
+  };
+  const next = { ...current, rev: current.rev + 1, draft };
+  if (await writeRecord(bucket, next, latest)) return galleryJson(next);
+  await bucket.delete(key);
+  return conflict();
+}
+
 type ReadBody = (request: Request) => Promise<
   { ok: true; body: Record<string, unknown> } | { ok: false; response: Response }
 >;
@@ -257,7 +308,10 @@ export async function handleGalleries(
     if (duplicate !== undefined || !expected || !/^[1-9][0-9]*$/.test(expected) || !Number.isSafeInteger(rev)) {
       return json({ ok: false, outcome: 'upload-rev' }, 400);
     }
-    return rev === live.rev ? upload(request, env, bucket, live) : conflict();
+    if (rev !== live.rev) return conflict();
+    return url.searchParams.get('kind') === 'video'
+      ? uploadVideo(request, env, bucket, live)
+      : upload(request, env, bucket, live);
   }
   if (request.method !== 'PUT' && request.method !== 'PATCH') {
     return json({ ok: false, outcome: 'method' }, 405);
@@ -274,6 +328,7 @@ export async function handleGalleries(
     if (!await writeRecord(bucket, { slug, rev: nextRev, deleted: true }, current)) return conflict();
     await audit(bucket, { by, action: 'gallery.delete', target: `/gallery/${slug}/` });
     await deletePhotos(bucket, photoPrefix(live)).catch(error => console.error('gallery: photo cleanup failed', error));
+    await deletePhotos(bucket, galleryVideoPrefix(live)).catch(error => console.error('gallery: video cleanup failed', error));
     return json({ ok: true });
   }
   let next: LiveRecord;
@@ -290,6 +345,17 @@ export async function handleGalleries(
   }
   const written = await writeRecord(bucket, next, current);
   if (!written) return conflict();
+  if (live) {
+    // A removed draft clip remains playable until the published snapshot no longer references it.
+    // After CAS, removed UUIDs cannot be reintroduced: edits can only select from the current draft.
+    const referenced = new Set([...(next.draft.videos ?? []), ...(next.published?.videos ?? [])].map(clip => clip.id));
+    const retired = [...new Set([...(live.draft.videos ?? []), ...(live.published?.videos ?? [])].map(clip => clip.id))]
+      .filter(id => !referenced.has(id));
+    if (retired.length) {
+      await bucket.delete(retired.map(id => galleryVideoPrefix(live) + id + '.mp4'))
+        .catch(error => console.error('gallery: removed video cleanup failed', error));
+    }
+  }
   const action = request.method === 'PUT'
     ? (live ? 'gallery.save' : 'gallery.create')
     : (next.published ? 'gallery.publish' : 'gallery.unpublish');
@@ -336,6 +402,27 @@ export async function serveGalleryPhoto(request: Request, env: GalleryEnv, ctx: 
     ctx.waitUntil(cache.put(cacheKey, new Response(copy.body, { headers })).catch(() => {}));
   }
   return response;
+}
+
+export async function serveGalleryVideo(request: Request, env: GalleryEnv) {
+  const match = /^\/media\/gallery\/([a-z0-9-]+)\/([a-f0-9]{32})\/clip\.mp4$/.exec(new URL(request.url).pathname);
+  if (!match || !env.CMS) return new Response(null, { status: 404, headers: NO_STORE });
+  const [, slug, id] = match;
+  const gallery = await readLiveRecord(env.CMS, slug);
+  if (!gallery?.published?.videos?.some(clip => clip.id === id)) {
+    return new Response(null, { status: 404, headers: NO_STORE });
+  }
+  return galleryVideoResponse(request, env.CMS, galleryVideoPrefix(gallery) + id + '.mp4');
+}
+
+export async function serveDraftGalleryVideo(request: Request, bucket: R2Bucket) {
+  const params = new URL(request.url).searchParams;
+  const gallery = await readLiveRecord(bucket, params.get('slug'));
+  const id = params.get('id');
+  if (!id || !gallery?.draft.videos?.some(clip => clip.id === id)) {
+    return new Response(null, { status: 404, headers: NO_STORE });
+  }
+  return galleryVideoResponse(request, bucket, galleryVideoPrefix(gallery) + id + '.mp4');
 }
 
 export async function serveDraftGalleryPhoto(request: Request, bucket: R2Bucket) {

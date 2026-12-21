@@ -39,9 +39,11 @@ export function r2Mock() {
     store,
     keys: () => [...store.keys()].sort(),
     bytes: (key) => store.get(key)?.bytes,
-    async get(key) {
+    async get(key, { range } = {}) {
       const entry = store.get(key);
-      return entry ? objectOf(key, entry) : null;
+      if (!entry) return null;
+      if (!range) return objectOf(key, entry);
+      return objectOf(key, { ...entry, bytes: entry.bytes.slice(range.offset, range.offset + range.length) });
     },
     async head(key) {
       const entry = store.get(key);
