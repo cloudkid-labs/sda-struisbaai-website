@@ -53,7 +53,7 @@ function GalleryContent({ payload }: { payload: GalleryPayload }) {
                 withBase(galleryVideoUrl(payload.slug, clip.id, part + 2))),
               poster: image(payload.slug, payload.gallery.cover, 'thumb'),
               caption: clip.caption[lang],
-              label: `${copy.video} ${index + 1}`,
+              label: clip.caption[lang] || `${copy.video} ${index + 1}`,
             }))}
           />
         )}

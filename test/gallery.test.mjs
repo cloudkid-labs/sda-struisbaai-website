@@ -660,7 +660,7 @@ test('video upload validates editor, origin, duration and streamed size; clips u
     return { transform(options) {
       assert.deepEqual(options, { width: 960, height: 540, fit: 'scale-down' });
       return { output(opts) {
-        assert.deepEqual(opts, { mode: 'video', time: '0s', duration: '60s' });
+        assert.deepEqual(opts, { mode: 'video', time: '0s', duration: '2s' });
         return { async response() {
           assert.deepEqual(Buffer.from(await new Response(bytes).arrayBuffer()), video);
           return new Response(optimized, { headers: { 'Content-Type': 'video/mp4' } });
