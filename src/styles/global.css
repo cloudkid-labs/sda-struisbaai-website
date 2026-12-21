@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@source '../../node_modules/@cloudkid-labs/sda-church-site-core/src/site-cms';
 
 /* Design tokens ported from the design handoff (reference/tokens/*.css) */
 @theme {
