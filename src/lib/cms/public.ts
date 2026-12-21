@@ -56,8 +56,8 @@ export function homePayload(
     events: FEATURE_FLAGS.weekEvents ? publicEvents(events, asOf) : [],
     heads: FEATURE_FLAGS.departmentHeads ? publicHeads(heads) : [],
     eventPages,
-    // The carousel shows the newest 8; /gallery/ lists every published one.
-    galleries: galleries.slice(0, 8),
+    // Only summary metadata is sent; the grid mounts cover images one row at a time.
+    galleries,
   };
 }
 
