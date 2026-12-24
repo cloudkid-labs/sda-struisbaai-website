@@ -124,7 +124,7 @@ describe('worker branches — C-60, C-63', () => {
     assert.deepEqual(assetHits, []);
   });
 
-  test('/api/mail/message rejects all non-GET requests before touching either bucket', async () => {
+  test('/api/mail/message rejects unsupported methods before touching either bucket', async () => {
     const hits = [];
     const bucket = {
       async get(...args) { hits.push(['get', ...args]); return null; },
@@ -132,13 +132,19 @@ describe('worker branches — C-60, C-63', () => {
       async put(...args) { hits.push(['put', ...args]); },
       async delete(...args) { hits.push(['delete', ...args]); },
     };
-    for (const method of ['DELETE', 'PUT', 'POST', 'PATCH', 'HEAD', 'OPTIONS']) {
+    for (const method of ['PUT', 'POST', 'PATCH', 'HEAD', 'OPTIONS']) {
       const res = await worker.fetch(new Request('https://x/api/mail/message?id=x', { method }),
         { ...env(), CMS: bucket, SUBMISSIONS: bucket }, ctx());
       assert.equal(res.status, 405, method);
-      assert.equal(res.headers.get('allow'), 'GET');
+      assert.equal(res.headers.get('allow'), 'GET, DELETE');
     }
     assert.deepEqual(hits, []);
+    assert.deepEqual(assetHits, []);
+  });
+
+  test('DELETE /api/mail/message requires the normal session checks', async () => {
+    const res = await worker.fetch(new Request('https://x/api/mail/message?id=fixture&source=sent', { method: 'DELETE' }), env(), ctx());
+    assert.equal(res.status, 503);
     assert.deepEqual(assetHits, []);
   });
 

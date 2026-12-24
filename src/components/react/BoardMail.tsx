@@ -1,3 +1,4 @@
+import { removeBoardMailTrashItem } from '@cloudkid-labs/sda-church-site-core/board-mail';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLanguage } from '../../context/LanguageContext';
 import { boardCopy, type BoardCopy } from '../../data/boardCopy';
@@ -179,7 +180,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
   const t = boardCopy[lang];
   const [phase, setPhase] = useState<Phase>('loading');
   const [email, setEmail] = useState('');
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [canManageMail, setCanManageMail] = useState(false);
   const [allowedSenders, setAllowedSenders] = useState<string[]>([]);
   const [view, setView] = useState<View>('inbox');
   const activeView = useRef<{ view: View; id: string | null }>({ view: 'inbox', id: null });
@@ -381,9 +382,9 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
           setPhase('signed-out');
           return;
         }
-        const data = (await res.json()) as { email?: string; admin?: boolean; allowedFrom?: string[] };
+        const data = (await res.json()) as { email?: string; admin?: boolean; canManageMail?: boolean; allowedFrom?: string[] };
         setEmail(data.email ?? '');
-        setIsAdmin(data.admin === true);
+        setCanManageMail(data.canManageMail === true);
         const allowed = Array.isArray(data.allowedFrom) ? data.allowedFrom : [];
         setAllowedSenders(allowed);
         setFrom(allowed.includes(BOARD_MAIL_ADDRESS) ? BOARD_MAIL_ADDRESS : '');
@@ -407,9 +408,29 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
   }, [loadInbox, loadSent, openMessage, openSentMessage, showView]);
 
 
+  async function permanentDelete(id: string, source: MailSource) {
+    if (!canManageMail || deletingId || !window.confirm(t.deletePermanentlyConfirm)) return;
+    setDeletingId(id);
+    setDeleteError(null);
+    try {
+      const response = await fetch(`/api/mail/message?id=${encodeURIComponent(id)}&source=${source}`, { method: 'DELETE' });
+      const data = (await response.json().catch(() => ({}))) as { outcome?: string };
+      if (response.ok) {
+        setTrashItems((items) => removeBoardMailTrashItem(items, id, source));
+        await loadTrash();
+      } else {
+        setDeleteError(data.outcome === 'forbidden' ? 'forbidden' : storageOutcome(data.outcome) ?? 'trash');
+      }
+    } catch {
+      setDeleteError('network');
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   async function changeTrash(id: string, source: MailSource, restore = false) {
     const selection = activeView.current;
-    if (deletingId || (selection.view !== 'trash' && (selection.view !== source || selection.id !== id))) return;
+    if (!canManageMail || deletingId || (selection.view !== 'trash' && (selection.view !== source || selection.id !== id))) return;
     if (!restore && armedId !== id) {
       setDeleteError(null);
       setArmedId(id);
@@ -422,7 +443,8 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
       const data = (await res.json().catch(() => ({}))) as { outcome?: string };
       if (res.ok) {
         if (restore) {
-          setTrashItems((items) => items.filter((x) => x.id !== id || x.source !== source));
+          setTrashItems((items) => removeBoardMailTrashItem(items, id, source));
+          await Promise.all([loadTrash(), source === 'inbox' ? loadInbox() : loadSent()]);
         } else if (source === 'inbox') {
           setThreads((ts) => ts.filter((x) => x.id !== id));
         } else {
@@ -755,7 +777,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                               {t.noEmailBody}
                             </p>
                           )}
-                          {isAdmin && (
+                          {canManageMail && (
                             <div className="mt-8 border-t border-subtle pt-4">
                               {openThread?.trashedAt ? (
                                 <div className="flex gap-2">
@@ -887,7 +909,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                             </div>
                           )}
                           <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{displayEmailText(openSent.body)}</p>
-                          {isAdmin && (
+                          {canManageMail && (
                             <div className="mt-8 border-t border-subtle pt-4">
                               {openSent.trashedAt ? (
                                 <div className="flex gap-2">
@@ -972,7 +994,7 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                               <dd className="tabular-nums text-slate">{fmtDate(x.date)}</dd>
                             </div>
                           </dl>
-                          {isAdmin && <div className="mt-auto grid gap-2 pt-5">
+                          {canManageMail && <div className="mt-auto grid gap-2 pt-5">
                             <button
                               type="button"
                               onClick={() => changeTrash(x.id, x.source, true)}
@@ -980,6 +1002,10 @@ export function BoardMail({ onUnread }: { onUnread?: (count: number) => void }) 
                               className="w-full rounded-pill border-[1.5px] border-navy px-4 py-2.5 text-[13px] font-bold text-navy transition-colors hover:bg-navy hover:text-white disabled:opacity-60"
                             >
                               {deletingId === x.id ? t.restoring : t.restoreLabel}
+                            </button>
+                            <button type="button" onClick={() => permanentDelete(x.id, x.source)} disabled={deletingId !== null}
+                              className="w-full rounded-pill border-[1.5px] border-orange px-4 py-2.5 text-[13px] font-bold text-orange transition-colors hover:bg-orange hover:text-white disabled:opacity-60">
+                              {t.deletePermanently}
                             </button>
                           </div>}
                         </li>
