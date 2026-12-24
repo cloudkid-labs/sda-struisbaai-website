@@ -67,6 +67,8 @@ export type BoardCopy = {
   trashConfirm: string;
   trashing: string;
   restoreLabel: string;
+  deletePermanently: string;
+  deletePermanentlyConfirm: string;
   restoring: string;
   trashEmpty: string;
   trashInbox: string;
@@ -163,8 +165,10 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     trashConfirm: 'Gooi hierdie boodskap weg?',
     trashing: 'Gooi weg …',
     restoreLabel: 'Herstel',
+    deletePermanently: 'Vee permanent uit',
+    deletePermanentlyConfirm: 'Vee hierdie boodskap permanent uit? Dit kan nie ongedaan gemaak word nie.',
     restoring: 'Herstel …',
-    errForbidden: 'Net administrateurs kan boodskappe na die vuilbak skuif of herstel.',
+    errForbidden: 'Jy het nie toestemming om hierdie boodskap te verander nie.',
     errTrash: 'Die boodskap kon nie in die vuilbak beland nie. Probeer weer.',
     errMailConflict: 'Die boodskap kon nie veilig gekies word nie. Geen verandering is gemaak nie.',
     errMailboxLimit: 'Die posbus is te groot om volledig na te gaan. Kontak die administrateur.',
@@ -254,8 +258,10 @@ export const boardCopy: Record<Lang, BoardCopy> = {
     trashConfirm: 'Trash this message?',
     trashing: 'Trashing …',
     restoreLabel: 'Restore',
+    deletePermanently: 'Delete permanently',
+    deletePermanentlyConfirm: 'Permanently delete this message? This cannot be undone.',
     restoring: 'Restoring …',
-    errForbidden: 'Only admins can move messages to Trash or restore them.',
+    errForbidden: 'You do not have permission to change this message.',
     errTrash: 'The message could not be trashed. Try again.',
     errMailConflict: 'The message could not be selected safely. No change was made.',
     errMailboxLimit: 'The mailbox is too large to check completely. Contact the administrator.',

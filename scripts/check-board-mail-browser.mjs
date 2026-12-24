@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { signSession } from '../src/worker/auth.ts';
-import { handleInboxList, handleInboxMessage, handleInboxSent, handleInboxTrash } from '../src/worker/inbox.ts';
+import { handleInboxList, handleInboxMessage, handleInboxSent, handleInboxTrash, handleInboxDelete } from '../src/worker/inbox.ts';
 import { r2Mock } from '../test/r2Mock.mjs';
 
 assert.ok(process.argv[2], 'Pass the path to an existing Playwright installation (index.mjs).');
@@ -25,7 +25,7 @@ const bundle = await build({
 
 const origin = 'http://board-mail.test';
 const sender = 'welkom@sdastruisbaai.co.za';
-const admin = 'admin@example.test';
+const admin = 'clerk@example.test';
 const at = '2026-11-01T12:00:00.000Z';
 const bucket = r2Mock();
 const inboxKey = (id) => `submissions/2026/11/01/${at}-${id}.json`;
@@ -40,7 +40,7 @@ await bucket.put(sentKey, JSON.stringify({
   id: 'out-b', at, by: admin, from: sender, to: ['sent-b@example.test'],
   subject: 'Sent message B', body: 'Sent text', kind: 'compose', threadId: null,
 }));
-const env = { SUBMISSIONS: bucket, SESSION_SECRET: 'fixture', BOARD_ADMIN_EMAILS: admin, MAIL_SEND_FROM: sender };
+const env = { SUBMISSIONS: bucket, SESSION_SECRET: 'fixture', BOARD_ALLOWED_EMAILS: admin, BOARD_SEND_AS: `${admin}=${sender}`, MAIL_SEND_FROM: sender };
 const session = await signSession(admin, env.SESSION_SECRET);
 const writes = [];
 const put = bucket.put;
@@ -53,7 +53,7 @@ const pending = Promise.withResolvers();
 const replies = [];
 const trashRequests = [];
 const unexpected = [];
-const browser = await chromium.launch();
+const browser = await chromium.launch(process.env.BOARD_MAIL_CHROMIUM ? { executablePath: process.env.BOARD_MAIL_CHROMIUM } : {});
 try {
   const page = await browser.newPage({ serviceWorkers: 'block' });
   page.setDefaultTimeout(5_000);
@@ -68,14 +68,14 @@ try {
     }
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="app"></div><script src="/app.js"></script>' });
     if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text });
-    if (url.pathname === '/api/mail/session') return route.fulfill({ json: { email: admin, admin: true, allowedFrom: [sender] } });
+    if (url.pathname === '/api/mail/session') return route.fulfill({ json: { email: admin, admin: false, canManageMail: true, allowedFrom: [sender] } });
     if (url.pathname === '/api/mail/reply') {
       replies.push(req.postDataJSON());
       await pending.promise;
       return route.fulfill({ json: { ok: true, outcome: 'sent-not-filed', sentFiled: true, threadFiled: false } });
     }
     const handler = {
-      '/api/mail/inbox': handleInboxList, '/api/mail/message': handleInboxMessage,
+      '/api/mail/inbox': handleInboxList, '/api/mail/message': req.method() === 'DELETE' ? handleInboxDelete : handleInboxMessage,
       '/api/mail/sent': handleInboxSent, '/api/mail/trash': handleInboxTrash,
     }[url.pathname];
     if (!handler) {
@@ -84,7 +84,7 @@ try {
     }
     if (handler === handleInboxTrash) trashRequests.push(url.search);
     const res = await handler(new Request(req.url(), {
-      method: req.method(), headers: { cookie: `__Host-kerkraad=${session}` },
+      method: req.method(), headers: { Origin: req.headers()['origin'] ?? '', cookie: `__Host-kerkraad=${session}` },
     }), env);
     return route.fulfill({ status: res.status, json: await res.json() });
   });
@@ -138,14 +138,30 @@ try {
   assert.ok((await (await bucket.get(sentKey)).json()).trashedAt);
   await tab('Trash').click();
   await button('Restore').waitFor();
-  assert.equal(await button('Delete').count(), 0);
+  assert.ok(await button('Delete permanently').isVisible());
   await button('Restore').click();
   await button('Restore').waitFor({ state: 'hidden' });
   assert.deepEqual(trashRequests, ['?id=out-b&source=sent', '?id=out-b&source=sent&restore=1']);
   assert.deepEqual(writes, [sentKey, sentKey]);
   assert.equal((await (await bucket.get(sentKey)).json()).trashedAt, undefined);
+  // Restore worked; trash again, cancel the permanent delete, then confirm it.
+  await tab('Sent').click();
+  await button('sent-b@example.test').click();
+  await page.locator('article').getByRole('button', { name: 'Trash', exact: true }).click();
+  await button('Trash this message?').click();
+  await tab('Trash').click();
+  await button('Delete permanently').waitFor();
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await button('Delete permanently').click();
+  assert.ok(await bucket.get(sentKey));
+  page.once('dialog', (dialog) => dialog.accept());
+  await button('Delete permanently').click();
+  await button('Delete permanently').waitFor({ state: 'hidden' });
+  assert.equal(await bucket.get(sentKey), null);
+  assert.ok(await bucket.get(inboxKey('a')));
+  assert.ok(await bucket.get(inboxKey('b')));
   assert.deepEqual(unexpected, []);
-  console.log('Board Mail browser checks passed: draft isolation, pending reply, Sent trash/restore, no permanent delete.');
+  console.log('Board Mail browser checks passed: draft isolation, pending reply, Sent trash/restore, scoped permanent delete and immediate Trash refresh.');
 } finally {
   pending.resolve();
   await browser.close();

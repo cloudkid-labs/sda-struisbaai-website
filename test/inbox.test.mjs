@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test, describe, beforeEach, afterEach } from 'node:test';
-import { handleInboxList, handleInboxMessage, handleInboxReply, handleInboxTrash, handleInboxSent, fileInboundAnswer, stripQuoted } from '../src/worker/inbox.ts';
+import { handleInboxList, handleInboxMessage, handleInboxReply, handleInboxDelete, handleInboxTrash, handleInboxSent, fileInboundAnswer, stripQuoted } from '../src/worker/inbox.ts';
 import { isUnread, awaitingAnswer } from '../src/lib/mailUnread.ts';
 import { signSession } from '../src/worker/auth.ts';
 import { boardCopy } from '../src/data/boardCopy.ts';
@@ -90,7 +90,7 @@ const env = (bucket, over = {}) => ({
 
 const get = (path, session) =>
   new Request(`https://x${path}`, {
-    headers: session ? { cookie: `__Host-kerkraad=${session}` } : {},
+    headers: { Origin: 'https://x', ...(session ? { cookie: `__Host-kerkraad=${session}` } : {}) },
   });
 
 const post = (payload, session) =>
@@ -382,7 +382,7 @@ describe('handleInboxTrash', () => {
   const trash = (id, session, source = 'inbox', restore = false) =>
     new Request(`https://x/api/mail/trash?id=${id}&source=${source}${restore ? '&restore=1' : ''}`, {
       method: 'PUT',
-      headers: session ? { cookie: `__Host-kerkraad=${session}` } : {},
+      headers: { Origin: 'https://x', ...(session ? { cookie: `__Host-kerkraad=${session}` } : {}) },
     });
   const sentKey = 'sent/2026/10/27/2026-10-27T10:00:00.000Z-abc123.json';
   const sentItem = (over = {}) => ({
@@ -398,12 +398,12 @@ describe('handleInboxTrash', () => {
     ...over,
   });
 
-  test('401 without a session, 403 for a non-admin', async () => {
+  test('401 without a session, 403 when no mailbox sender is authorised', async () => {
     const { bucket } = r2({ [key]: JSON.stringify(item()) });
     const session = await signSession('boss@example.co.za', SECRET);
     assert.equal((await handleInboxTrash(trash('abc-1'), env(bucket))).status, 401);
     const pa = await signSession('pa@example.co.za', SECRET);
-    const res = await handleInboxTrash(trash('abc-1', pa), env(bucket));
+    const res = await handleInboxTrash(trash('abc-1', pa), env(bucket, { BOARD_SEND_AS: 'pa@example.co.za=' }));
     assert.equal(res.status, 403);
     assert.equal((await res.json()).outcome, 'forbidden');
   });
@@ -627,7 +627,7 @@ describe('handleInboxSent', () => {
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1002', session), e)).status, 404);
 
     const admin = await signSession('boss@example.co.za', SECRET);
-    const change = (path, method) => new Request(get(path, admin), { method });
+    const change = (path, method) => new Request(get(path, admin), { method, headers: { Origin: 'https://x', cookie: `__Host-kerkraad=${admin}` } });
     assert.equal((await handleInboxTrash(change('/api/mail/trash?id=mail-1000&source=sent', 'PUT'), e)).status, 200);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000', session), e)).status, 404);
     assert.equal((await handleInboxSent(get('/api/mail/sent?id=mail-1000&trashed=1', session), e)).status, 200);
@@ -848,5 +848,31 @@ describe('each member sees only the mail of addresses they may send as', () => {
     assert.deepEqual(await sent('boss@example.co.za'), ['s-klerk', 's-tes', 's-welkom']);
     const one = await handleInboxSent(get('/api/mail/sent?id=s-klerk', await signSession('pa@example.co.za', SECRET)), env(bucket, fenced));
     assert.equal(one.status, 404);
+  });
+});
+
+describe('mailbox-scoped permanent deletion', () => {
+  const trashedAt = '2026-10-26T10:00:00.000Z';
+  const del = (session, origin = 'https://x') => new Request('https://x/api/mail/message?id=abc-1&source=inbox', {
+    method: 'DELETE', headers: { Origin: origin, cookie: `__Host-kerkraad=${session}` },
+  });
+  test('sender can clear their own trashed thread but cannot delete an active thread', async () => {
+    const session = await signSession('pa@example.co.za', SECRET);
+    for (const trashed of [false, true]) {
+      const { bucket, store } = r2({ [key]: JSON.stringify(item(trashed ? { trashedAt } : {})) });
+      const e = env(bucket, { BOARD_SEND_AS: 'pa@example.co.za=welkom@sdastruisbaai.co.za' });
+      assert.equal((await handleInboxDelete(del(session), e)).status, trashed ? 200 : 409);
+      assert.equal(store.size, trashed ? 0 : 1);
+    }
+  });
+  test('cross-origin, different mailbox and protected mail are not deleted', async () => {
+    const session = await signSession('pa@example.co.za', SECRET);
+    const { bucket, store } = r2({ [key]: JSON.stringify(item({ trashedAt })) });
+    assert.equal((await handleInboxDelete(del(session, 'https://other.example.test'), env(bucket))).status, 403);
+    assert.equal((await handleInboxDelete(del(session), env(bucket, { BOARD_SEND_AS: 'pa@example.co.za=kerk@sdastruisbaai.co.za' }))).status, 404);
+    const protectedRecord = r2({ [key]: JSON.stringify(item({ trashedAt, email: 'archive@example.test' })) });
+    assert.equal((await handleInboxDelete(del(session), env(protectedRecord.bucket, { BOARD_ADMIN_ONLY_EMAILS: 'archive@example.test' }))).status, 404);
+    assert.equal(protectedRecord.store.size, 1);
+    assert.equal(store.size, 1);
   });
 });

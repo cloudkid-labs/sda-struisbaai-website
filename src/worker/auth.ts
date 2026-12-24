@@ -1,5 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { canManageBoardMail as canManageSenders } from '@cloudkid-labs/sda-church-site-core/board-mail';
 /**
  * Google Sign-in (OIDC authorization-code flow with PKCE) for the members
  * area (/members: board mail and the CMS). Issues a signed session cookie;
@@ -134,7 +135,7 @@ const listHas = (value: string | undefined, email: string) =>
     .includes(email.trim().toLowerCase());
 
 /**
- * Admins may sign in and use every Board Mail function and Settings — the
+ * Admins may sign in and use Settings and the permitted mailboxes — the
  * SuperAdmins plus anyone Settings makes an admin (C-71).
  */
 export function isAdmin(env: AuthEnv, email: string): boolean {
@@ -202,6 +203,11 @@ export function allowedFrom(env: SendersEnv, email: string): string[] {
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter((s) => eligible.has(s));
+}
+
+/** Mail permissions do not grant CMS access. */
+export function canManageBoardMail(env: SendersEnv, email: string): boolean {
+  return canManageSenders(allowedFrom(env, email));
 }
 
 function isConfigured(env: AuthEnv): boolean {
@@ -441,5 +447,5 @@ export async function handleMailSession(request: Request, env: AuthEnv): Promise
   // The Google identity the members page shows until Settings names its own.
   const who = { name: check.name || null, picture: check.picture || null };
   if (!boardMailEnabled(env)) return json({ ok: true, email: check.email, ...who, mail: false, ...roles }, 200);
-  return json({ ok: true, email: check.email, ...who, mail: true, ...roles, allowedFrom: allowedFrom(env, check.email) }, 200);
+  return json({ ok: true, email: check.email, ...who, mail: true, ...roles, canManageMail: canManageBoardMail(env, check.email), allowedFrom: allowedFrom(env, check.email) }, 200);
 }
