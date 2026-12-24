@@ -68,7 +68,7 @@ export default {
     // Saved Settings (C-71) stand in for their wrangler vars on every path that
     // signs in, sends, routes or notifies; pages and assets skip the read.
     const { pathname } = new URL(request.url);
-    const response = pathname === '/api/mail/message' && request.method !== 'GET'
+    const response = pathname === '/api/mail/message' && request.method !== 'GET' && request.method !== 'DELETE'
       ? await handleInboxMessage(request, env)
       : await route(request, usesSettings(pathname) ? await withSettings(env) : env, ctx);
     console.log(requestLogEntry(requestFacts(request, response.status, Date.now() - started)));
